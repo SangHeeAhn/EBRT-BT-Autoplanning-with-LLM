@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CerviOpt · 자궁경부암 EBRT + BT 통합 계획</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 26 26" aria-hidden="true">
+      <defs><linearGradient id="mk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5eead4"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+      <circle cx="13" cy="13" r="11.5" fill="none" stroke="url(#mk)" stroke-width="1.2" opacity=".45"/>
+      <circle cx="13" cy="13" r="7.5" fill="none" stroke="url(#mk)" stroke-width="1.4" opacity=".75"/>
+      <circle cx="13" cy="13" r="3.2" fill="url(#mk)"/>
+    </svg>
+    CerviOpt · 자궁경부암 EBRT + BT 통합 계획<span class="tag">연구용, 미승인 계획</span></div>
+  <div class="settings">
+    <span id="llmDot" class="dot"></span><span id="llmText">LLM 확인 중</span>
+    <label>모델 <select id="selModel"></select></label>
+    <label>조정 방식
+      <select id="selArm">
+        <option value="vlm">VLM (수치 + 영상)</option>
+        <option value="text">LLM (수치만)</option>
+        <option value="rule">규칙 기반 (LLM 없음)</option>
+      </select></label>
+    <label class="chk"><input type="checkbox" id="chkAuto"> DICOM 수신 시 자동 조정</label>
+    <span id="queueText" class="muted"></span>
+  </div>
+</header>
+
+<main>
+  <aside id="left">
+    <section class="box" id="dropzone">
+      <h3>DICOM 올리기</h3>
+      <p class="muted">EBRT(CT·RTSTRUCT·RTPLAN·RTDOSE)와 BT(CT·RTSTRUCT·RTPLAN)를 섞어서 올려도 태그로 자동 분류합니다. 여기에 끌어다 놓아도 됩니다.</p>
+      <div class="row">
+        <button id="btnFiles">파일 선택</button>
+        <button id="btnFolder">폴더 선택</button>
+      </div>
+      <input type="file" id="inFiles" multiple hidden>
+      <input type="file" id="inFolder" webkitdirectory multiple hidden>
+      <progress id="upProg" value="0" max="1" hidden></progress>
+      <div id="upMsg" class="muted small"></div>
+    </section>
+    <section class="box grow">
+      <h3>케이스</h3>
+      <div id="caseList" class="caselist"></div>
+    </section>
+  </aside>
+
+  <section id="center">
+    <div class="toolbar">
+      <div class="tabs">
+        <button class="tab on" data-view="bt">BT · 누적 EQD2</button>
+        <button class="tab" data-view="ebrt">EBRT</button>
+      </div>
+      <label>표시 <select id="selLayer"></select></label>
+      <label id="lblPlan">계획
+        <select id="selPlan">
+          <option value="initial">초기안 (TPS)</option>
+          <option value="proposed">LLM 조정안</option>
+          <option value="edited">편집안</option>
+        </select></label>
+      <label>범위 <input type="number" id="vmin" step="1"> – <input type="number" id="vmax" step="1"> Gy</label>
+      <label>투명도 <input type="range" id="opacity" min="0" max="1" step="0.05" value="0.45"></label>
+      <label>창 <select id="selWin">
+        <option value="40,400">연부조직</option>
+        <option value="300,1500">뼈</option>
+        <option value="40,1000">넓게</option>
+      </select></label>
+    </div>
+    <div class="viewwrap">
+      <div id="canvasBox">
+        <canvas id="cv"></canvas>
+        <div id="empty" class="empty">왼쪽에서 케이스의 fraction을 선택하거나 DICOM을 올리십시오.</div>
+        <div id="orientR" class="orient">R</div><div id="orientL" class="orient">L</div>
+        <div id="orientA" class="orient">A</div><div id="orientP" class="orient">P</div>
+      </div>
+      <div class="side">
+        <div id="readout" class="readout"></div>
+        <h4>등선량선</h4>
+        <div id="isoLegend"></div>
+        <h4>구조물</h4>
+        <div id="structList"></div>
+        <label class="chk"><input type="checkbox" id="chkWash" checked> 색 겹침</label>
+        <label class="chk"><input type="checkbox" id="chkIso" checked> 등선량선</label>
+        <label class="chk" id="lblDwell"><input type="checkbox" id="chkDwell" checked> dwell 위치</label>
+      </div>
+    </div>
+    <div class="slicebar">
+      <span id="sliceText" class="muted">–</span>
+      <input type="range" id="slice" min="0" max="0" value="0">
+    </div>
+    <div id="viewNote" class="muted small"></div>
+  </section>
+
+  <aside id="right">
+    <div id="detail"><p class="muted pad">fraction을 선택하면 누적 EQD2 검증표, dwell time, 확정 화면이 여기에 나옵니다.</p></div>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

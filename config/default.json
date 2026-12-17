@@ -1,0 +1,172 @@
+{
+  "version": "EMBRACE-II-Table4/2026-12-15",
+  "source": "EMBRACE II 프로토콜 10.6.2절 Table 10.1 (= Potter et al., Clin Transl Radiat Oncol 2018;9:48-60, Table 4). EBRT+BT 총 EQD2 [Gy].",
+
+  "protocol": {
+    "_help": "EMBRACE II 프로토콜(프로젝트 폴더의 PDF)에서 옮긴 값. constraints 표는 Table 10.1과 같다.",
+    "document": "EMBRACE II Protocol.pdf",
+    "eqd2_model": {"alpha_beta_target": 10.0, "alpha_beta_oar": 3.0, "repair_halftime_h": 1.5,
+                   "ebrt_included": "45 Gy / 25 fx"},
+    "overall_treatment_time_max_days": 50,
+    "vaginal_dose_control": {
+      "_section": "10.6.5, Table 10.2",
+      "rv_point_eqd2_max_gy": 65.0, "rv_point_priority": "primary",
+      "vaginal_trak_ratio_max": 0.40, "vaginal_trak_ratio_aim": 0.30,
+      "lateral_vaginal_point_5mm_eqd2_max_gy": 85.0
+    },
+    "needle_trak_share_typical": [0.05, 0.20],
+    "cranial_margin_above_ctv_hr_mm": 10.0,
+    "reporting": {
+      "_section": "10.7, Table 10.3 (물리선량으로 보고)",
+      "GTV": ["volume", "D98"], "HR_CTV": ["volume", "D98", "D90", "D50"], "IR_CTV": ["volume", "D98"],
+      "PointA": ["point"], "Bladder": ["D0.1cm3", "D2cm3"], "Rectum": ["D0.1cm3", "D2cm3"],
+      "Sigmoid": ["D0.1cm3", "D2cm3", "mobility"], "Bowel": ["D2cm3", "mobility"],
+      "points": ["ICRU recto-vaginal", "ICRU bladder", "vaginal lateral 5 mm", "PIBS, PIBS±2 cm"],
+      "other": ["TRAK"]
+    }
+  },
+  "alpha_beta": {"target": 10.0, "oar": 3.0},
+
+  "constraints": [
+    {"structure": "HR_CTV",  "metric": "D90_Gy",   "kind": "min", "aim": 90.0, "limit": 85.0, "aim_upper": 95.0, "type": "target"},
+    {"structure": "HR_CTV",  "metric": "D98_Gy",   "kind": "min", "aim": 75.0, "limit": null, "type": "target"},
+    {"structure": "GTV",     "metric": "D98_Gy",   "kind": "min", "aim": 95.0, "limit": 90.0, "type": "target"},
+    {"structure": "IR_CTV",  "metric": "D98_Gy",   "kind": "min", "aim": 60.0, "limit": null, "type": "target"},
+    {"structure": "PointA",  "metric": "point_Gy", "kind": "min", "aim": 65.0, "limit": null, "type": "target"},
+    {"structure": "Bladder", "metric": "D2cm3_Gy", "kind": "max", "aim": 80.0, "limit": 90.0, "type": "oar"},
+    {"structure": "Rectum",  "metric": "D2cm3_Gy", "kind": "max", "aim": 65.0, "limit": 75.0, "type": "oar"},
+    {"structure": "Sigmoid", "metric": "D2cm3_Gy", "kind": "max", "aim": 70.0, "limit": 75.0, "type": "oar",
+     "note": "움직이지 않는 장관에만 적용"},
+    {"structure": "Bowel",   "metric": "D2cm3_Gy", "kind": "max", "aim": 70.0, "limit": 75.0, "type": "oar",
+     "note": "움직이지 않는 장관에만 적용"},
+    {"structure": "RV_point", "metric": "point_Gy", "kind": "max", "aim": 65.0, "limit": 75.0, "type": "oar"}
+  ],
+  "required_structures": ["HR_CTV", "Bladder", "Rectum"],
+
+  "point_aliases": {
+    "PointA": ["a", "pointa", "aleft", "aright", "alt", "art", "a1", "a2", "ptalt", "ptart", "ra", "la"],
+    "RV_point": ["rv", "rvp", "rvpoint", "icrurv", "icrurectum", "rectovaginal", "icrurectovaginal"]
+  },
+
+  "roi_aliases": {
+    "ctvhr": "HR_CTV", "hrctv": "HR_CTV", "ctvthr": "HR_CTV", "ctvhrljh": "HR_CTV",
+    "ctvir": "IR_CTV", "irctv": "IR_CTV",
+    "gtvres": "GTV", "gtvtres": "GTV",
+    "bowelbag": "Bowel", "smallbowel": "Bowel", "bowelloop": "Bowel",
+    "sigmoidcolon": "Sigmoid", "bladderwall": "Bladder"
+  },
+
+  "ebrt": {
+    "default_dose_gy": 45.0,
+    "default_fractions": 25,
+    "basis": "prescription",
+    "_basis_help": "가드의 결정 기준. prescription = 처방선량 균일 가정(EMBRACE 표준), patient_dvh = 환자별 EBRT DVH 지표"
+  },
+
+  "bt": {
+    "planned_fractions": 5,
+    "dose_per_fraction_gy": 5.0,
+    "source": "ir192_mHDR_v2_clrp",
+    "grid_spacing_mm": 2.0,
+    "t_max_s": 200.0,
+    "lam_smooth": 0.05
+  },
+
+  "accumulation": {
+    "warp_order": "physical_then_eqd2",
+    "ebrt_struct_spacing_mm": 2.5,
+    "uncertainty_sigma_mm": 3.0,
+    "uncertainty_sigma_mm_posture": 5.0,
+    "bt_to_bt_registration": true,
+    "voxel_guided": false
+  },
+
+  "registration": {
+    "mode": "auto",
+    "work_spacing_mm": 3.0,
+    "roi_margin_mm": 40.0,
+    "deformable_method": "demons",
+    "_deformable_method_help": "구조물 기반 변형 정합의 방식. demons = diffeomorphic demons(매끄럽고 접히지 않음), bspline = 예전 방식.",
+    "demons_sigma_mm": 6.0,
+    "demons_iterations": [80, 50, 25],
+    "bspline_grid_mm": 30.0,
+    "rigid_iterations": 200,
+    "bspline_iterations": 60,
+    "metal_hu": 2000,
+    "rigid_metric": "auto",
+    "_rigid_metric_help": "auto = EBRT와 BT의 자세(prone/supine)가 다르면 bone, 같으면 soft. 3D-CRT prone 케이스용.",
+    "bone_roi_margin_mm": 80.0,
+    "pitch_starts_deg": [0, -12, 12, -24, 24],
+    "bone_dsc_warn": 0.5,
+    "rotation_warn_deg": 25.0,
+    "prone_intensity_dir": false,
+    "guide_structures": ["Bladder", "Rectum", "Sigmoid", "Bowel"],
+    "holdout_structures": []
+  },
+
+  "registration_qa": {
+    "_help": "정합 뒤 구조물이 얼마나 어긋났는지 보는 경고 기준 (ebrtbt/case.py registration_warnings). 정합 계산에는 쓰지 않으므로 바꿔도 정합을 다시 하지 않는다.",
+    "structure_dsc_warn": 0.5,
+    "structure_hd95_warn_mm": 20.0,
+    "mobile_structures": ["Sigmoid", "Bowel"]
+  },
+
+  "tps_check": {
+    "_help": "TPS 선량과 자체 TG-43 재계산의 허용 차이 [%].",
+    "point_tolerance_pct": 2.0,
+    "dvh_tolerance_pct": 3.0,
+    "local_tolerance_pct": 5.0,
+    "local_pass_rate_pct": 95.0,
+    "range_pct_of_rx": [50.0, 300.0]
+  },
+
+  "safety": {
+    "_help": "dwell time 변경의 안전 점검 기준 (ebrtbt/safety.py). block이면 확정할 때 사유가 필요하다. 기관 기준에 맞춰 바꾼다.",
+    "time_resolution_s": 0.1,
+    "total_time_change_caution_pct": 20.0,
+    "total_time_change_block_pct": 50.0,
+    "channel_time_change_caution_pct": 50.0,
+    "dwell_change_caution_factor": 3.0,
+    "dwell_change_min_abs_s": 5.0,
+    "dwell_max_caution_factor": 2.0,
+    "dwell_max_block_factor": 4.0,
+    "dwell_max_block_s": null,
+    "short_dwell_caution_s": 0.3,
+    "new_active_caution_count": 1
+  },
+
+  "institution_checks": {
+    "_help": "EMBRACE 표에 없는 기관 기준. null이면 검사하지 않는다.",
+    "max_dwell_time_s": null,
+    "max_total_time_change_pct": null,
+    "hr_ctv_v200_max_pct": null
+  },
+
+  "agent": {
+    "max_iter": 8,
+    "patience": 3,
+    "target_score": 99.5,
+    "max_guard_retries": 2,
+    "normalize_target": true,
+    "_normalize_help": "CTV-HR D90이 aim 상한을 넘으면 dwell time을 균일하게 줄여 aim 범위 가운데로 맞춘다.",
+    "limit_margin_gy": 0.5,
+    "_limit_margin_help": "최적화 목표를 limit보다 이만큼(EQD2) 안쪽에 둔다. 가드 판정 자체에는 쓰지 않는다.",
+    "latency_budget_s": 300.0,
+    "point_objectives": [],
+    "_point_objectives_help": "최적화 목표에 넣을 OAR 기준점 이름 (예: [\"RV_point\"]). 비워 두면 기준점은 가드에서만 검사한다. 넣으면 규칙 기반을 포함한 모든 방식의 결과가 달라진다.",
+    "tools": false,
+    "tool_rounds": 2,
+    "_tools_help": "계획 조회 도구(MCP 형태). true면 text·vlm 모델에 중요 지점·맞교환·가중치 민감도를 미리 조회해 주고, 모델이 try_adjustment 등 도구를 호출 한 번에 tool_rounds 왕복까지 부를 수 있다. 규칙 기반에는 영향이 없다."
+  },
+
+  "llm": {
+    "base_url": "http://localhost:1234/v1",
+    "model": null,
+    "timeout_s": 300.0,
+    "max_tokens": 12000,
+    "temperature": 0.0,
+    "seed": 0,
+    "use_schema": false,
+    "disable_thinking": false
+  }
+}

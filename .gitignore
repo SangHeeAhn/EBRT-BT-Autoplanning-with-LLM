@@ -1,0 +1,25 @@
+# 코드와 설정만 추적한다 (화이트리스트). 환자 데이터·결과·모델 가중치는 올리지 않는다.
+*
+!*/
+!*.py
+!*.md
+!*.sh
+!*.bat
+!requirements*.txt
+!config/*.json
+!brachyplan/data/*.json
+!.gitignore
+!webapp/*.html
+!webapp/*.css
+!webapp/*.js
+__pycache__/
+data/*/
+output/
+incoming/
+outgoing/
+wheels*/
+!frontend/**
+!webapp_dist/**
+frontend/node_modules/
+frontend/tsconfig.tsbuildinfo
+.claude/
