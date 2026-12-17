@@ -1,15 +1,15 @@
-"""LM Studio 클라이언트 (OpenAI 호환 엔드포인트).
+"""LM Studio client (OpenAI-compatible endpoint).
 
-표준 라이브러리만 사용한다 — `openai` 패키지를 임상 PC에 깔지 않아도 되도록.
+Uses only the standard library — so the `openai` package need not be installed on the clinical PC.
 
-LM Studio 준비
+LM Studio setup
 --------------
-1. LM Studio 실행 → Developer 탭 → **Start Server** (기본 포트 1234)
-2. 모델을 하나 로드 (Structured Output을 쓰므로 7B 이상 권장.
-   LM Studio 문서: 7B 미만 모델은 복잡한 구조화 출력에 취약)
-3. `python run_phase3.py --check` 로 연결 확인
+1. Launch LM Studio → Developer tab → **Start Server** (default port 1234)
+2. Load one model (7B or larger recommended because Structured Output is used.
+   LM Studio docs: models below 7B are weak at complex structured output)
+3. Check the connection with `python run_phase3.py --check`
 
-참고: https://lmstudio.ai/docs/developer/openai-compat
+See:  https://lmstudio.ai/docs/developer/openai-compat
       https://lmstudio.ai/docs/developer/openai-compat/structured-output
 """
 
@@ -33,16 +33,16 @@ class LMStudioError(RuntimeError):
 
 
 class LMStudioTimeout(LMStudioError):
-    """응답 시간 초과. 재시도하지 않는다 — 서버는 그 요청을 계속 생성 중이라
-    재시도는 큐 뒤에 줄만 설 뿐이다 (실측: 300 s x 3회 재시도 x 2모드 = 회차당 30분)."""
+    """Response timeout. Not retried — the server is still generating that request, so a retry
+    only queues up behind it (measured: 300 s x 3 retries x 2 modes = 30 min per iteration)."""
 
 
 class EmptyContentError(LMStudioError):
-    """모델이 빈 content를 반환. reasoning 모델에서 흔한 실패 모드."""
+    """The model returned empty content. A common failure mode of reasoning models."""
 
 
 def strip_think(text: str) -> str:
-    """<think>...</think> 블록 제거. 닫히지 않은 <think>도 잘라낸다."""
+    """Remove <think>...</think> blocks. An unclosed <think> is cut off too."""
     if not text:
         return ""
     return _OPEN_THINK_RE.sub("", _THINK_RE.sub("", text)).strip()
@@ -56,25 +56,25 @@ class ChatResult:
     elapsed_s: float = 0.0
     finish_reason: str = ""
     usage: dict = field(default_factory=dict)
-    from_reasoning: bool = False   # reasoning_content에서 건져 올렸는가
-    tool_calls: list = field(default_factory=list)   # 모델이 요청한 도구 호출 (OpenAI 형식)
+    from_reasoning: bool = False   # whether it was recovered from reasoning_content
+    tool_calls: list = field(default_factory=list)   # tool calls requested by the model (OpenAI format)
 
     def json(self) -> dict:
-        """content를 JSON으로 파싱. 코드펜스나 앞뒤 잡텍스트가 있어도 복구한다.
+        """Parse content as JSON. Recovers even with code fences or stray text before/after.
 
-        structured output을 켜면 보통 순수 JSON이 오지만, 모델·양자화에 따라
-        ```json 펜스를 붙이거나 설명을 덧붙이는 경우가 있다.
+        With structured output enabled, pure JSON usually arrives, but depending on the model and
+        quantization a ```json fence or an explanation is sometimes added.
         """
         return parse_json_loose(self.content)
 
 
 def parse_json_loose(text: str) -> dict:
-    """느슨한 JSON 파싱. 실패하면 LMStudioError를 던진다."""
+    """Lenient JSON parsing. Raises LMStudioError on failure."""
     s = (text or "").strip()
     if not s:
         raise LMStudioError("빈 응답")
 
-    # ```json ... ``` 펜스 제거
+    # remove the ```json ... ``` fence
     if s.startswith("```"):
         s = s.split("\n", 1)[-1] if "\n" in s else s
         if s.rstrip().endswith("```"):
@@ -86,11 +86,11 @@ def parse_json_loose(text: str) -> dict:
     except json.JSONDecodeError:
         pass
     else:
-        if not isinstance(d, dict):        # 배열·문자열 등: 호출부가 .get()을 쓰므로 여기서 걸러 낸다
+        if not isinstance(d, dict):        # arrays, strings, etc.: callers use .get(), so filter them out here
             raise LMStudioError(f"JSON 객체가 아님: {text[:200]!r}")
         return d
 
-    # 첫 '{' 부터 균형 잡힌 '}' 까지 잘라내기 (문자열 안의 중괄호 무시)
+    # cut from the first '{' to the balanced '}' (ignoring braces inside strings)
     start = s.find("{")
     if start < 0:
         raise LMStudioError(f"JSON을 찾을 수 없음: {text[:200]!r}")
@@ -120,7 +120,7 @@ def parse_json_loose(text: str) -> dict:
 
 
 class LMStudioClient:
-    """LM Studio의 OpenAI 호환 API 클라이언트."""
+    """Client for LM Studio's OpenAI-compatible API."""
 
     def __init__(
         self,
@@ -128,8 +128,8 @@ class LMStudioClient:
         model: str | None = None,
         timeout_s: float = 300.0,
         temperature: float = 0.0,
-        # reasoning 모델은 사고 과정에 토큰을 대량으로 쓴다. 부족하면 content가
-        # 통째로 비어서 돌아온다 (LM Studio 이슈 #1990). 넉넉하게 잡는다.
+        # Reasoning models spend a large number of tokens on thinking. If there are too few, content
+        # comes back completely empty (LM Studio issue #1990). Set it generously.
         max_tokens: int = 6000,
         api_key: str | None = None,
         retries: int = 2,
@@ -179,21 +179,67 @@ class LMStudioClient:
         return [m.get("id", "") for m in d.get("data", [])]
 
     def available(self) -> bool:
-        """서버가 떠 있고 모델이 하나 이상 있으면 True. 예외를 던지지 않는다."""
+        """True if the server is up and has at least one model. Does not raise."""
         try:
             return len(self.list_models()) > 0
         except LMStudioError:
             return False
 
     def resolve_model(self) -> str:
-        """model이 지정되지 않았으면 로드된 첫 모델을 쓴다."""
+        """If model is not specified, use the first loaded model."""
         if self.model:
+            self._ensure_loaded(self.model)
             return self.model
-        models = self.list_models()
+        # Embedding models cannot answer chat requests: skip them. Prefer a model that is already loaded.
+        models = [m for m in self.list_models() if "embed" not in m.lower()]
         if not models:
             raise LMStudioError("LM Studio에 로드된 모델이 없습니다. 모델을 하나 로드하십시오.")
-        self.model = models[0]
+        loaded = [m for m in self._loaded_models() if m in models]
+        self.model = (loaded or models)[0]
+        self._ensure_loaded(self.model)
         return self.model
+
+    def _ensure_loaded(self, model: str) -> None:
+        """Ask LM Studio to load the model when nothing is in memory (once per client).
+
+        LM Studio answers HTTP 400 "No models loaded" when just-in-time loading is off, so the model is
+        loaded here through the native API (POST /api/v1/models/load). Other servers are left alone.
+        """
+        if getattr(self, "_load_checked", False):
+            return
+        self._load_checked = True
+        root = self.base_url.rstrip("/").rsplit("/v1", 1)[0]
+        try:
+            with urllib.request.urlopen(root + "/api/v0/models", timeout=5.0) as resp:
+                data = json.loads(resp.read().decode("utf-8")).get("data", [])
+        except Exception:
+            return                                            # not LM Studio (or an old version): nothing to do
+        if not any("state" in m for m in data):
+            return                                            # no load state reported: not LM Studio
+        if any(m.get("id") == model and m.get("state") == "loaded" for m in data):
+            return
+        print(f"      LM Studio에 모델 로드 요청: {model} (수 분 걸릴 수 있습니다)", flush=True)
+        req = urllib.request.Request(root + "/api/v1/models/load", data=json.dumps({"model": model}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=900.0) as resp:
+                resp.read()
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:300]
+            raise LMStudioError(f"LM Studio가 모델 {model}을(를) 로드하지 못했습니다 (HTTP {e.code}). "
+                                f"LM Studio에서 모델을 직접 로드하십시오.\n{body}") from e
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise LMStudioError(f"LM Studio 모델 로드 실패: {model} ({e}). LM Studio에서 모델을 직접 로드하십시오.") from e
+
+    def _loaded_models(self) -> list[str]:
+        """Ids of the models LM Studio has in memory (native /api/v0/models). Empty if unknown."""
+        try:
+            url = self.base_url.rstrip("/").rsplit("/v1", 1)[0] + "/api/v0/models"
+            with urllib.request.urlopen(url, timeout=5.0) as resp:
+                data = json.loads(resp.read().decode("utf-8")).get("data", [])
+            return [m.get("id", "") for m in data if m.get("state") == "loaded"]
+        except Exception:
+            return []
 
     # ------------------------------------------------------------------
     def chat(
@@ -206,18 +252,18 @@ class LMStudioClient:
         tools: list | None = None,
         tool_choice: str | None = None,
     ) -> ChatResult:
-        """chat completion 호출.
+        """Call chat completion.
 
-        json_schema를 주면 LM Studio의 structured output(문법 기반 샘플링)을 쓴다.
+        If json_schema is given, LM Studio's structured output (grammar-based sampling) is used.
 
-        reasoning 모델 대응
+        Handling reasoning models
         -------------------
-        Qwen3 계열 등 reasoning 모델은 LM Studio에서 다음 실패 모드를 보인다.
-          * 사고 과정이 max_tokens를 소진해 content가 빔 (이슈 #1990)
-          * reasoning_content만 채워지고 content는 빈 채로 200 응답 (이슈 #1602)
-          * json_schema 제약이 reasoning 스트림에 걸려 JSON이 그쪽에 생성됨 (#1773)
-        따라서 content가 비면 reasoning_content에서 건져 올리고, <think> 블록을
-        제거한다. 그래도 비면 원인을 특정한 예외를 던진다.
+        Reasoning models such as the Qwen3 family show the following failure modes in LM Studio.
+          * thinking exhausts max_tokens and content is empty (issue #1990)
+          * 200 response with only reasoning_content filled and content empty (issue #1602)
+          * the json_schema constraint is applied to the reasoning stream and the JSON is generated there (#1773)
+        So if content is empty it is recovered from reasoning_content, and <think> blocks are
+        removed. If it is still empty, an exception that identifies the cause is raised.
         """
         payload = {
             "model": self.resolve_model(),
@@ -229,11 +275,11 @@ class LMStudioClient:
         if seed is not None:
             payload["seed"] = seed
         if self.disable_thinking:
-            # 서버/템플릿에 따라 무시될 수 있다 (이슈 #1990). 무해하므로 함께 보낸다.
+            # May be ignored depending on the server/template (issue #1990). Harmless, so it is sent along.
             payload["chat_template_kwargs"] = {"enable_thinking": False}
             payload["reasoning_effort"] = "none"
         if tools:
-            # [ebrtbt 추가] 도구 호출. 모델이 도구를 부르면 content 없이 tool_calls만 온다.
+            # [ebrtbt addition] Tool calls. When the model calls a tool, only tool_calls arrive, without content.
             payload["tools"] = tools
             if tool_choice:
                 payload["tool_choice"] = tool_choice
@@ -250,7 +296,7 @@ class LMStudioClient:
             try:
                 d = self._request("/chat/completions", payload)
             except LMStudioTimeout:
-                raise                      # 시간 초과는 재시도하지 않는다 (위 docstring)
+                raise                      # timeouts are not retried (see the docstring above)
             except LMStudioError as e:
                 last = e
                 if attempt < self.retries:
@@ -272,7 +318,7 @@ class LMStudioClient:
             content = strip_think(msg.get("content") or "")
             from_reasoning = False
             calls = msg.get("tool_calls") or []
-            if calls:                      # 도구 호출 응답: content가 비어 있는 것이 정상이다
+            if calls:                      # tool-call response: empty content is normal
                 return ChatResult(content=content, model=d.get("model", payload["model"]),
                                   raw=d, elapsed_s=dt, finish_reason=finish, usage=usage,
                                   tool_calls=calls)
@@ -280,9 +326,9 @@ class LMStudioClient:
             if not content:
                 reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "")
                 reasoning = strip_think(reasoning) or (reasoning or "").strip()
-                # JSON이 실제로 들어 있을 때만 회수한다. 잘린 사고 텍스트를
-                # 그대로 넘기면 "JSON 없음" 오류로 바뀌어, finish_reason 같은
-                # 진짜 원인 정보가 사라진다.
+                # Recover only when JSON is actually present. Passing truncated thinking text
+                # through as is turns it into a "no JSON" error, and the real cause
+                # information such as finish_reason is lost.
                 if "{" in reasoning and "}" in reasoning:
                     content = reasoning
                     from_reasoning = True
@@ -327,7 +373,7 @@ class LMStudioClient:
 
     # ------------------------------------------------------------------
     def diagnose(self) -> str:
-        """연결 상태를 사람이 읽을 수 있게 요약."""
+        """Human-readable summary of the connection status."""
         lines = [f"base_url : {self.base_url}"]
         try:
             models = self.list_models()

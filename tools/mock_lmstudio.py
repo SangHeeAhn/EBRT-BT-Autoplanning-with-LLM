@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""테스트용 Mock LM Studio 서버.
+"""Mock LM Studio server for testing.
 
-**실제 LM Studio 없이** HTTP 경로 전체(요청 형식, structured output, 응답 파싱,
-오류 처리)를 검증하기 위한 것이다. 모델 추론 품질은 검증하지 않는다.
+Verifies the whole HTTP path (request format, structured output, response parsing,
+error handling) **without a real LM Studio**. Model inference quality is not verified.
 
-동작 모드
-  good        : 프롬프트를 읽고 그럴듯한 조정을 반환 (루프 수렴 검증)
-  sloppy      : ```json 펜스 + 앞뒤 잡텍스트 + 범위를 벗어난 값 (방어 코드 검증)
-  broken      : 잘못된 구조물명/필드/NaN (안전장치 검증)
+Modes
+  good        : reads the prompt and returns a plausible adjustment (verifies loop convergence)
+  sloppy      : ```json fence + junk text before/after + out-of-range values (verifies defensive code)
+  broken      : wrong structure names/fields/NaN (verifies safety mechanisms)
 
-  --- reasoning 모델 실패 모드 재현 (실제로 겪은 문제들) ---
-  think_tags  : content 안에 <think>...</think> 를 섞어 보냄
-  reasoning   : content는 비고 reasoning_content 에만 JSON  (LM Studio 이슈 #1602)
-  schema_dead : json_schema 를 주면 빈 응답, 없으면 정상     (LM Studio 이슈 #1773)
-  length      : 사고 과정이 토큰을 다 써서 빈 응답+finish=length (이슈 #1990)
+  --- reproduces reasoning-model failure modes (problems actually encountered) ---
+  think_tags  : mixes <think>...</think> into content
+  reasoning   : content is empty and the JSON is only in reasoning_content  (LM Studio issue #1602)
+  schema_dead : empty response when json_schema is given, normal without it (LM Studio issue #1773)
+  length      : the reasoning uses up all tokens -> empty response + finish=length (issue #1990)
 
-  --- LLM 판단 실패 모드 재현 ---
-  overshoot   : 목표를 다 충족하면 OAR 가중치를 전부 10배 낮춰 plan을 무너뜨린다
-                (실제 qwen3.6-35b 가 #4에서 99.0 -> #5에서 69.4로 무너뜨린 행동)
+  --- reproduces LLM judgement failure modes ---
+  overshoot   : once every goal is met, lowers all OAR weights 10x and wrecks the plan
+                (what the real qwen3.6-35b did, collapsing from 99.0 at #4 to 69.4 at #5)
 
-사용:
+Usage:
     python tools/mock_lmstudio.py --port 1234 --mode good
-    python tools/mock_lmstudio.py --self-test        # 서버 없이 응답 생성만 확인
+    python tools/mock_lmstudio.py --self-test        # only checks response generation, without a server
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ MODEL_ID = "mock-qwen2.5-7b-instruct"
 
 # ---------------------------------------------------------------------------
 def _parse_findings(prompt: str) -> list[tuple[str, str, float, bool]]:
-    """프롬프트의 '문제점' 절에서 (구조물, 종류, 초과율, 필수여부)를 뽑는다."""
+    """Extract (structure, kind, excess ratio, mandatory flag) from the 'problems' section of the prompt."""
     out = []
     for m in re.finditer(
         r"- (\w+) (\w+) = ([\d.]+) \(기준 ([\d.]+), ([\d.]+)% (미달|초과)\)( \[필수\])?", prompt
@@ -48,13 +48,13 @@ def _parse_findings(prompt: str) -> list[tuple[str, str, float, bool]]:
 
 
 def _volume_of(prompt: str, struct: str) -> float:
-    """DVH 표에서 구조물 부피를 읽는다 (가중치 희석 보정용)."""
+    """Read the structure volumes from the DVH table (to correct for weight dilution)."""
     m = re.search(rf"^{re.escape(struct)}\s+([\d.]+)", prompt, re.M)
     return float(m.group(1)) if m else 0.0
 
 
 def _current_weight(prompt: str, struct: str, field: str) -> float:
-    """프롬프트의 '현재 최적화 파라미터' JSON에서 값을 읽는다."""
+    """Read a value from the 'current optimization parameters' JSON in the prompt."""
     m = re.search(r"## 현재 최적화 파라미터\n(\{.*?\n\})\n", prompt, re.S)
     if not m:
         return 1.0
@@ -67,7 +67,7 @@ def _current_weight(prompt: str, struct: str, field: str) -> float:
 
 
 def make_reply(prompt: str, mode: str) -> str:
-    """프롬프트를 보고 응답 문자열을 만든다."""
+    """Build the response string from the prompt."""
     findings = _parse_findings(prompt)
 
     if mode == "broken":
@@ -84,7 +84,7 @@ def make_reply(prompt: str, mode: str) -> str:
         }, ensure_ascii=False)
 
     adjustments = []
-    # 필수 목표를 먼저, 그다음 초과가 큰 순
+    # mandatory goals first, then by largest excess
     findings.sort(key=lambda f: (not f[3], -f[2]))
     for struct, kind, pct, hard in findings[:4]:
         field = "weight_over" if kind == "max" else "weight_under"
@@ -93,15 +93,15 @@ def make_reply(prompt: str, mode: str) -> str:
         if hard:
             factor *= 2.0
         if kind == "max":
-            # 벌점이 전체 복셀 평균이라 큰 구조물일수록 D2cm3 초과가 희석된다
+            # the penalty is averaged over all voxels, so the larger the structure, the more a D2cm3 excess is diluted
             vol = _volume_of(prompt, struct)
             factor *= max(1.0, vol / 2.0 / 15.0)
         adjustments.append({"structure": struct, "field": field,
                             "value": round(max(cur, 1e-3) * factor, 4)})
 
     if not adjustments:
-        # 전부 충족 — 여유가 큰 OAR의 압력을 낮춰 표적을 더 밀어본다
-        drop = 0.1 if mode == "overshoot" else 0.5   # overshoot: 10배 낮춤
+        # all met — lower the pressure on OARs with large margins to push the target further
+        drop = 0.1 if mode == "overshoot" else 0.5   # overshoot: lowered 10x
         n_take = 6 if mode == "overshoot" else 2
         m = re.search(r"여유가 (?:가장 )?큰 OAR[^:]*: (.+)", prompt)
         names = ([t.strip().split()[0] for t in m.group(1).split(",")] if m else [])
@@ -120,7 +120,7 @@ def make_reply(prompt: str, mode: str) -> str:
     }
 
     if mode == "sloppy":
-        # 코드펜스 + 앞뒤 잡텍스트 + 범위 초과 값
+        # code fence + junk text before/after + out-of-range values
         body["lam_smooth"] = 99.0
         if body["adjustments"]:
             body["adjustments"][0]["value"] = 1e9
@@ -135,7 +135,7 @@ class Handler(BaseHTTPRequestHandler):
     mode = "good"
     calls: list[dict] = []
 
-    def log_message(self, *a):    # 조용히
+    def log_message(self, *a):    # quiet
         pass
 
     def _send(self, code: int, obj: dict):
@@ -167,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
 
         Handler.calls.append(req)
 
-        # LM Studio가 검사하는 것들을 흉내 낸다
+        # mimic the checks LM Studio performs
         if "model" not in req or "messages" not in req:
             self._send(400, {"error": {"message": "model, messages 필수"}})
             return
@@ -186,20 +186,20 @@ class Handler(BaseHTTPRequestHandler):
         comp_tokens = 0
 
         if mode == "length":
-            # 사고 과정이 토큰 한도를 다 씀 (이슈 #1990)
+            # the reasoning used up the token limit (issue #1990)
             message["content"] = ""
             message["reasoning_content"] = "생각 중... " * 50
             finish = "length"
             comp_tokens = max_tokens
 
         elif mode == "reasoning":
-            # content는 비고 reasoning_content 에만 최종 JSON (이슈 #1602)
+            # content is empty and the final JSON is only in reasoning_content (issue #1602)
             message["content"] = ""
             message["reasoning_content"] = make_reply(prompt, "good")
             comp_tokens = 400
 
         elif mode == "schema_dead":
-            # json_schema 를 주면 제약이 사고 스트림에 걸려 content가 빔 (이슈 #1773)
+            # with json_schema the constraint lands on the reasoning stream and content comes back empty (issue #1773)
             if has_schema:
                 message["content"] = ""
                 message["reasoning_content"] = ""
@@ -230,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class MockServer:
-    """with 문으로 쓰는 테스트용 서버."""
+    """Test server used as a with statement."""
 
     def __init__(self, mode: str = "good", port: int = 0):
         Handler.mode = mode

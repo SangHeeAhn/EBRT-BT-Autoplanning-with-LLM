@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""EBRT + BT 복합치료 계획 검토 — 웹 서버.
+"""EBRT + BT combined-treatment plan review — web server.
 
-DICOM을 올리면(브라우저 업로드 또는 수신 폴더) 자동으로
-  분류(EBRT / BT fraction) -> 정합 -> EQD2 누적 -> LLM dwell time 조정
-까지 진행하고, 브라우저에서 EBRT·BT 영상과 선량을 보고 조정안을 검토·확정한다.
+When DICOM is uploaded (browser upload or the incoming folder), the server automatically runs
+  classification (EBRT / BT fraction) -> registration -> EQD2 accumulation -> LLM dwell time adjustment
+and the EBRT/BT images and dose are then viewed in the browser to review and confirm the adjusted plan.
 
-* 표준 라이브러리 http.server만 쓴다. 화면도 외부 CDN을 참조하지 않는다 (내부망용).
-* 계산은 ebrtbt 패키지를 그대로 호출한다. 서버는 순서와 상태만 관리한다.
-* 작업은 한 번에 하나씩 처리한다.
-* LLM이 바꾸는 것은 dwell **시간**뿐이다 (위치·카테터는 원본 그대로).
-* 확정은 사람이 한다. 가드가 거절한 계획은 사유를 적어야만 확정할 수 있다.
+* Uses only the standard-library http.server. The UI references no external CDN either (for intranet use).
+* Calculations call the ebrtbt package as is. The server only manages ordering and state.
+* Jobs are processed one at a time.
+* The LLM changes only dwell **times** (positions and catheters stay as in the original).
+* Confirmation is done by a person. A plan rejected by the guard can be confirmed only after a reason is entered.
 
-보안: 기본 바인딩은 127.0.0.1. API는 토큰을 요구한다. TLS가 없으므로 신뢰된 내부망 전용.
+Security: binds to 127.0.0.1 by default. The API requires a token. There is no TLS, so trusted intranets only.
 
-★ 연구용. 확정해 내보낸 RTPLAN도 ApprovalStatus=UNAPPROVED이며, TPS 재계산과 독립
-  검증 전에는 치료에 쓸 수 없다.
+★ Research use only. An RTPLAN exported after confirmation still has ApprovalStatus=UNAPPROVED and must not be
+  used for treatment before TPS recalculation and independent verification.
 
     python app_server.py
-    python app_server.py --host 0.0.0.0 --port 8770 --token <토큰>
+    python app_server.py --host 0.0.0.0 --port 8770 --token <token>
 """
 
 from __future__ import annotations
@@ -58,9 +58,9 @@ from ebrtbt.ingest import ingest  # noqa: E402
 from ebrtbt.version import code_version  # noqa: E402
 
 APP_NAME = "EBRT + BT Combined Plan Review"
-# React 화면(frontend/ 를 빌드한 webapp_dist)이 있으면 그것을, 없으면 의존성 없는 기존 화면(webapp)을 쓴다.
+# Use the React UI (webapp_dist, built from frontend/) if present; otherwise the dependency-free legacy UI (webapp).
 WEB_DIR = ROOT / "webapp_dist" if (ROOT / "webapp_dist" / "index.html").is_file() else ROOT / "webapp"
-mimetypes.add_type("text/javascript", ".js")        # Windows 레지스트리 값에 좌우되지 않게 (module script는 MIME이 엄격하다)
+mimetypes.add_type("text/javascript", ".js")        # independent of Windows registry values (module scripts are strict about MIME)
 mimetypes.add_type("font/woff2", ".woff2")
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 SENT_NAME = re.compile(r"^c\d{3}_(slices|dvh)\.png$")
@@ -84,7 +84,7 @@ def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, indent=1, ensure_ascii=False), encoding="utf-8")
-    for k in range(20):                    # Windows: 다른 스레드가 읽는 중이면 교체가 잠깐 거절된다
+    for k in range(20):                    # Windows: the replace is briefly refused while another thread is reading
         try:
             tmp.replace(path)
             return
@@ -96,7 +96,7 @@ def write_json(path: Path, obj) -> None:
 
 # ---------------------------------------------------------------------------
 class Engine:
-    """케이스 상태, 세션 캐시, 작업 큐."""
+    """Case state, session cache, job queue."""
 
     def __init__(self, data: Path, out: Path, incoming: Path, outgoing: Path,
                  config_path: str | None, settings: dict):
@@ -113,25 +113,25 @@ class Engine:
         self.q: queue.Queue = queue.Queue()
         self.current: tuple | None = None
         self._health = (0.0, {})
-        self.compare_state: dict | None = None        # LLM 모델 비교 진행 상황
+        self.compare_state: dict | None = None        # progress of the LLM model comparison
         self._plan_info: dict[tuple[str, int], dict] = {}
         self._protocol: dict | None = None
         self._positions: dict[tuple[str, int], list] = {}
         self._opening: dict[tuple[str, int], threading.Lock] = {}
-        self._regws: tuple | None = None               # 정합 평가 화면용 CT (한 번에 한 케이스만 메모리에 둔다)
+        self._regws: tuple | None = None               # CT for the registration review screen (only one case is kept in memory at a time)
         self._regws_lock = threading.Lock()
         self._clear_stale_states()
         threading.Thread(target=self._worker, daemon=True, name="worker").start()
 
     def _settled_stage(self, case: str, fx: int) -> tuple[str, str]:
-        """남아 있는 결과 파일로 본 단계 (대기·계산 중이 아닌 상태)."""
+        """Stage inferred from the remaining result files (a state that is neither queued nor computing)."""
         stage = ("confirmed" if self.f(case, fx, "confirmation.json").is_file() else
                  "review" if self.f(case, fx, "plan.json").is_file() else
                  "ready" if self.f(case, fx, "overview.json").is_file() else "new")
         return stage, {"confirmed": "확정됨", "review": "조정안 검토 대기", "ready": "EQD2 준비됨"}.get(stage, "")
 
     def _clear_stale_states(self) -> None:
-        """서버가 꺼지면서 대기·계산 중으로 남은 표시를 정리한다 (대기열은 재시작하면 비어 있다)."""
+        """Clear queued/computing marks left behind when the server shut down (the queue is empty after a restart)."""
         for p in self.out.glob("*/fx*_state.json"):
             m = re.fullmatch(r"fx(\d+)_state\.json", p.name)
             st = read_json(p, None)
@@ -140,11 +140,11 @@ class Engine:
                 self.set_state(p.parent.name, int(m.group(1)), stage=stage,
                                message=(msg + " (서버 재시작으로 중단된 작업이 있었습니다)").strip())
 
-    # -- 설정 ---------------------------------------------------------------
+    # -- settings ---------------------------------------------------------------
     def cfg(self):
         llm = {"base_url": self.settings["llm_base_url"], "model": self.settings.get("llm_model")}
         over = {"llm": {k: v for k, v in llm.items() if v}}
-        if self.settings.get("plan_tools"):                # 계획 조회 도구 (MCP 형태)
+        if self.settings.get("plan_tools"):                # plan query tools (MCP-style)
             over["agent"] = {"tools": True}
         return load_config(self.config_path, over)
 
@@ -175,7 +175,7 @@ class Engine:
         self._health = (time.time(), h)
         return h
 
-    # -- 경로·상태 -----------------------------------------------------------
+    # -- paths and state -----------------------------------------------------------
     def work(self, case: str) -> Path:
         return self.out / case
 
@@ -215,14 +215,14 @@ class Engine:
             fxs = []
             for k in sorted(lay.fractions):
                 st = self.state(d.name, k)
-                rp_k = self.plan_info(d.name, k).get("bt") or {}     # 이 계획이 맡는 횟수 (NumberOfFractionsPlanned)와 회당 선량
+                rp_k = self.plan_info(d.name, k).get("bt") or {}     # number of fractions this plan covers (NumberOfFractionsPlanned) and the dose per fraction
                 fxs.append({"fx": k, "planned": rp_k.get("fractions_planned") or None,
                             "fraction_dose_gy": rp_k.get("fraction_dose_gy"), "stage": st["stage"],
                             "reg_review": (manual_reg.load_review(self.work(d.name), k) or {}).get("status"),
                             "stage_text": STAGE_TEXT.get(st["stage"], "처리 전"),
                             "updated": st.get("updated", ""), "verdict": st.get("verdict"),
                             "proposed_verdict": st.get("proposed_verdict")})
-            # 계획 fraction 수와 회당 선량: 가장 최근 BT RTPLAN에서 읽는다 (case.json에 적은 값이 있으면 그것이 우선)
+            # Planned fraction count and dose per fraction: read from the most recent BT RTPLAN (a value written in case.json takes precedence)
             rp = (self.plan_info(d.name, max(lay.fractions)).get("bt") or {}) if lay.fractions else {}
             out.append({"id": d.name, "label": lay.meta.get("patient_label", d.name),
                         "has_ebrt": lay.ebrt_dir is not None, "fractions": fxs,
@@ -230,18 +230,18 @@ class Engine:
                         "fraction_dose_gy": rp.get("fraction_dose_gy")})
         return out
 
-    # -- 세션 ---------------------------------------------------------------
+    # -- sessions ---------------------------------------------------------------
     def session(self, case: str, fx: int, logger=None):
         key = (case, fx)
         with self.lock:
             s = self.sessions.get(key)
             opening = self._opening.setdefault(key, threading.Lock())
         if s is None:
-            with opening:                  # 같은 fraction을 여러 요청이 동시에 열지 않게 한다
+            with opening:                  # keep multiple requests from opening the same fraction at the same time
                 with self.lock:
                     s = self.sessions.get(key)
                 if s is None:
-                    # 정합: 기본은 강체(rigid). 설정에서 변형 정합을 고르면 구조물·밝기 기반 변형까지 한다
+                    # Registration: rigid by default. If deformable registration is selected in the settings, structure- and intensity-based deformation is applied as well
                     mode = "auto" if self.settings.get("registration") == "deformable" else "rigid"
                     s = open_session(self.data / case, self.cfg(), fx, registration=mode,
                                      work_dir=self.work(case), log=logger or (lambda *a, **k: None))
@@ -250,7 +250,7 @@ class Engine:
         return s
 
     def _require_settled(self, case: str, fx: int) -> None:
-        """계산 중이거나 다시 계산이 예약된 fraction은 검증·확정하지 않는다 (옛 세션으로 판정하게 된다)."""
+        """Do not validate or confirm a fraction that is computing or scheduled for recomputation (it would be judged on a stale session)."""
         if (case, fx) in self.busy or self.state(case, fx).get("stage") in ("queued", "preparing", "planning"):
             raise RuntimeError("이 fraction은 지금 계산 중이거나 계산이 예약돼 있습니다. 끝난 뒤 다시 시도하십시오.")
 
@@ -266,13 +266,13 @@ class Engine:
         return v
 
     def bt_grid(self, case: str, fx: int):
-        # 저장된 화면과 같은 격자를 써야 한다 (예전에 만든 화면은 여백이 12 mm였다)
+        # Must use the same grid as the saved view (views built earlier had a 12 mm margin)
         v = self.view(case, fx, "bt")
         margin = float(v[0].get("margin_mm", 12.0)) if v else viewer.DISPLAY_MARGIN_MM
         return viewer.bt_display_grid(self.session(case, fx), margin_mm=margin)
 
     def _rebuild_view(self, case: str, fx: int):
-        """화면용 영상·선량 배열만 다시 만든다. 정합, 초기안 검증, 조정안은 그대로 둔다."""
+        """Rebuild only the image and dose arrays for display. Registration, initial-plan validation and the adjusted plan are left as is."""
         before = self.state(case, fx)
         logger = lambda *a, **k: self.log(case, fx, " ".join(str(x) for x in a))  # noqa: E731
         self.set_state(case, fx, stage="preparing", message="화면용 영상 다시 만드는 중")
@@ -293,19 +293,19 @@ class Engine:
             if self.proposed_t(case, fx) is not None:
                 self.dose_volume(case, fx, "proposed")
             ov = read_json(self.f(case, fx, "overview.json"), None)
-            if ov is not None:                             # 화면이 새 배열을 다시 받게 한다
+            if ov is not None:                             # make the UI fetch the new arrays again
                 ov["prepared_at"] = now()
                 write_json(self.f(case, fx, "overview.json"), ov)
             logger("화면용 영상 다시 만들기 완료")
         finally:
-            # 다시 만들기 전 단계로 되돌린다 (대기·계산 중 표시는 남은 결과 파일로 판단한다)
+            # Roll back to the stage before the rebuild (queued/computing marks are judged from the remaining result files)
             stage, msg = before.get("stage", "ready"), before.get("message", "")
             if stage in ("queued", "preparing", "planning", "new"):
                 stage, msg = self._settled_stage(case, fx)
             self.set_state(case, fx, stage=stage, message=msg)
 
     def dose_volume(self, case: str, fx: int, name: str, t=None) -> np.ndarray:
-        """이번 fraction 물리선량 (uint16). initial/proposed는 디스크에 보관한다."""
+        """Physical dose of this fraction (uint16). initial/proposed are kept on disk."""
         path = self.work(case) / "web" / f"fx{fx}_dose_{name}.npy"
         if t is None and path.is_file():
             return np.load(path)
@@ -321,7 +321,7 @@ class Engine:
         return q
 
     def dvh_image(self, case: str, fx: int, name: str) -> bytes:
-        """DVH 그림 (PNG). 저장된 것이 없으면 그 자리에서 만들어 보관한다."""
+        """DVH figure (PNG). If none is saved, it is created on the spot and stored."""
         path = self.work(case) / "web" / f"fx{fx}_dvh_{name}.png"
         if path.is_file():
             return path.read_bytes()
@@ -337,7 +337,7 @@ class Engine:
         return png
 
     def protocol(self) -> dict:
-        """화면에 쓰는 프로토콜 값 (config의 protocol 절)."""
+        """Protocol values used by the UI (the protocol section of config)."""
         if self._protocol is None:
             p = self.cfg().raw.get("protocol") or {}
             v = p.get("vaginal_dose_control") or {}
@@ -347,7 +347,7 @@ class Engine:
         return self._protocol
 
     def plan_info(self, case: str, fx: int) -> dict:
-        """왼쪽 케이스 정보에 쓰는 RTPLAN 머리 정보 (BT 계획과 EBRT 계획). 환자 이름·ID는 읽지 않는다."""
+        """RTPLAN header info for the case information on the left (BT plan and EBRT plan). Patient name and ID are not read."""
         key = (case, fx)
         if key in self._plan_info:
             return self._plan_info[key]
@@ -396,13 +396,13 @@ class Engine:
                 info["bt"] = head(bt[0])
             if lay.ebrt_dir is not None:
                 info["ebrt"] = [h for h in (head(p) for p in scan_dicom(lay.ebrt_dir)["RTPLAN"]) if "machine" in h]
-        except Exception as e:                               # 정보 표시일 뿐이므로 실패해도 화면은 뜬다
+        except Exception as e:                               # display-only information, so the screen still loads on failure
             info["error"] = f"{type(e).__name__}: {e}"
         self._plan_info[key] = info
         return info
 
     def tps_check(self, case: str, fx: int, fraction=None) -> dict:
-        """TPS 선량을 TG-43으로 다시 계산한 비교 결과. fraction을 주면 새로 계산해 저장한다."""
+        """Comparison of the TPS dose against a TG-43 recalculation. If a fraction is given, it is recomputed and saved."""
         path = self.f(case, fx, "tps_check.json")
         if fraction is None:
             saved = read_json(path, None)
@@ -420,7 +420,7 @@ class Engine:
         write_json(path, r)
         return r
 
-    # -- LLM 모델 비교 --------------------------------------------------------
+    # -- LLM model comparison --------------------------------------------------------
     def compare_report(self) -> dict:
         h = self.health()
         return {"available": h["llm"].get("models", []), "llm_ok": h["llm"].get("ok", False),
@@ -450,7 +450,7 @@ class Engine:
                 if c["fractions"] and (not cases or c["id"] in cases):
                     st["text"] = f"케이스 준비 {len(sessions) + 1}"
                     mode = "auto" if self.settings.get("registration") == "deformable" else "rigid"
-                    # 화면에서 쓰는 세션과 따로 연다: 비교 중에 설정(모델)을 바꾸기 때문이다
+                    # Open it separately from the session used by the UI: the settings (model) are changed during the comparison
                     sessions.append(open_session(self.data / c["id"], self.cfg(), max(f["fx"] for f in c["fractions"]),
                                                  registration=mode, work_dir=self.work(c["id"]),
                                                  log=lambda *a, **k: None))
@@ -469,7 +469,7 @@ class Engine:
         finally:
             st["active"] = False
 
-    # -- 정합 평가 · 수동 정합 -------------------------------------------------
+    # -- registration review · manual registration -------------------------------------------------
     def reg_workspace(self, case: str, fx: int) -> "manual_reg.Workspace":
         with self._regws_lock:
             if self._regws and self._regws[0] == (case, fx):
@@ -479,7 +479,7 @@ class Engine:
             return ws
 
     def reg_info(self, case: str, fx: int) -> dict:
-        """정합 평가 화면의 첫 조회: 격자, 자동 정합 품질, 저장된 평가·수동 정합."""
+        """First query of the registration review screen: grid, automatic registration quality, saved review and manual registration."""
         ov = read_json(self.f(case, fx, "overview.json"), None)
         out = {"case": case, "fraction": fx, "ready": ov is not None, "meta": None, "error": None,
                "label": (ov or {}).get("label", case), "registration": (ov or {}).get("registration") or {},
@@ -496,9 +496,9 @@ class Engine:
         return out
 
     def reg_metrics(self, case: str, fx: int) -> dict:
-        """지금 계산에 쓰는 정합의 평가 지표 (구조물별 DSC, 평균 표면거리, HD95, 중심 거리, 뼈 겹침).
+        """Evaluation metrics of the registration currently used for calculation (per-structure DSC, mean surface distance, HD95, centroid distance, bone overlap).
 
-        수 초가 걸리므로 저장해 두고, 정합이 바뀌면(수동 저장, 다시 정합) 다시 계산한다.
+        Takes several seconds, so it is saved and recomputed when the registration changes (manual save, re-registration).
         """
         import hashlib
         self._require_settled(case, fx)
@@ -522,7 +522,7 @@ class Engine:
         out = rg.mapping_qa(bf["CT"], ef["CT"], dict(self.cfg().section("registration")), s.mapping,
                             (bf["RTSTRUCT"] or [None])[0], (ef["RTSTRUCT"] or [None])[0], roi)
         qa = reg.get("qa") or {}
-        deformable = reg.get("mode") not in ("rigid", "manual", "identity")       # 강체에는 접힘이 없다
+        deformable = reg.get("mode") not in ("rigid", "manual", "identity")       # rigid has no folding
         out.update(key=key, mode=reg.get("mode"), jacobian=qa.get("jacobian") if deformable else None, created=now(),
                    holdout=qa.get("holdout") or [], guide=qa.get("guide") or [],
                    mobile=list((self.cfg().raw.get("registration_qa") or {}).get("mobile_structures") or []))
@@ -535,9 +535,9 @@ class Engine:
                          int(body.get("k", 0)), int(body.get("j", 0)), int(body.get("i", 0)))
 
     def reg_save(self, case: str, fx: int, body: dict) -> dict:
-        """정합 평가 결과 저장. approve = 자동 결과 승인, manual = 수동 정합 저장, reset = 평가 기록 지우기.
+        """Save the registration review result. approve = approve the automatic result, manual = save a manual registration, reset = delete the review record.
 
-        계산에 쓰는 정합이 바뀌면(수동 저장, 수동 -> 자동) EQD2 누적부터 다시 계산한다.
+        If the registration used for calculation changes (manual save, manual -> automatic), everything from EQD2 accumulation onward is recomputed.
         """
         self._require_settled(case, fx)
         action = body.get("action")
@@ -588,7 +588,7 @@ class Engine:
             return np.asarray(plan["proposed"]["dwell_times_s"], dtype=float)
         return None
 
-    # -- 작업 ---------------------------------------------------------------
+    # -- jobs ---------------------------------------------------------------
     def submit(self, kind: str, case: str, fx: int, **opts) -> None:
         self.set_state(case, fx, stage="queued", message=f"{kind} 대기", error=None)
         self.q.put((kind, case, fx, opts))
@@ -670,7 +670,7 @@ class Engine:
                    "channel_of": [int(d.channel) for d in plan.dwells],
                    "isotope": plan.isotope, "air_kerma_strength_U": round(float(fr.ctx.sk), 1),
                    "total_time_s": round(float(np.sum(t)), 1),
-                   # TRAK [cGy·m²] = Sk[U] x 시간[h] x 1e-4  (1 U = 1 µGy·m²/h). 프로토콜 Table 10.3 보고 항목
+                   # TRAK [cGy·m²] = Sk[U] x time[h] x 1e-4  (1 U = 1 µGy·m²/h). Reporting item in protocol Table 10.3
                    "trak_cgy_m2": round(float(fr.ctx.sk) * float(np.sum(t)) / 3600.0 * 1e-4, 4),
                    "prescription_gy": fr.ctx.prescription_gy,
                    "structures": {n: round(float(m.get("volume_cm3", 0)), 1)
@@ -693,7 +693,7 @@ class Engine:
         arm = arm if arm in ARMS else self.settings.get("arm", "vlm")
         self.set_state(case, fx, stage="planning", message=f"dwell time 조정 ({arm})", arm=arm)
         s = self.session(case, fx, logger)
-        s.cfg = self.cfg()                                 # LLM 주소·모델 변경 반영
+        s.cfg = self.cfg()                                 # pick up changes to the LLM address/model
         o = plan_fraction(s, arm=arm, log=logger, keep_sent_images=True,
                           clinical_context=str(s.layout.meta.get("clinical_context", "")))
         d = o.to_json()
@@ -718,10 +718,10 @@ class Engine:
         return self.work(case) / "web" / f"fx{fx}_sent"
 
     def _save_sent_images(self, case: str, fx: int, sent: list) -> list[dict]:
-        """모델에 보낸 그림을 호출 순서대로 저장하고, plan.json에 넣을 목록을 돌려준다.
+        """Save the images sent to the model in call order and return the list to put in plan.json.
 
-        vlm 방식에서 모델이 무엇을 보고 판단했는지 화면에서 그대로 확인하기 위한 기록이다.
-        이전 실행의 그림은 지운다 (계획을 다시 내면 호출 수가 달라진다).
+        A record for checking in the UI exactly what the model looked at when deciding in vlm mode.
+        Images from the previous run are deleted (the number of calls changes when the plan is regenerated).
         """
         folder = self.sent_dir(case, fx)
         if folder.is_dir():
@@ -746,7 +746,7 @@ class Engine:
             raise FileNotFoundError("없는 그림")
         return p.read_bytes()
 
-    # -- 수신 ---------------------------------------------------------------
+    # -- incoming ---------------------------------------------------------------
     def ingest_folder(self, folder: Path, move: bool) -> list[dict]:
         reports = ingest(folder, self.data, move=move)
         for r in reports:
@@ -759,7 +759,7 @@ class Engine:
         return [r.to_json() for r in reports]
 
     def watch(self, interval: float = 5.0, settle: float = 8.0) -> None:   # pragma: no cover
-        """수신 폴더에 떨어진 파일·폴더를 자동으로 가져온다."""
+        """Automatically import files and folders dropped into the incoming folder."""
         while True:
             time.sleep(interval)
             try:
@@ -786,7 +786,7 @@ class Engine:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    # -- 조회·검증·확정 -------------------------------------------------------
+    # -- query, validation, confirmation -------------------------------------------------------
     def detail(self, case: str, fx: int) -> dict:
         st = self.state(case, fx)
         d = {"case": case, "fraction": fx, "state": st,
@@ -802,7 +802,7 @@ class Engine:
         d["state"]["stage_text"] = STAGE_TEXT.get(st["stage"], "처리 전")
         ov = d["overview"]
         if ov and (ov.get("registration") or {}).get("qa"):
-            # 정합 어긋남 경고는 저장된 품질 수치에서 그때그때 만든다 (기준을 바꿔도, 예전에 준비한 케이스에도 적용된다)
+            # Registration misalignment warnings are built on the fly from the saved quality figures (so they apply even if the criteria change, and to cases prepared earlier)
             ws, flagged = registration_warnings(ov["registration"]["qa"], self.cfg())
             ov["registration"]["flagged"] = flagged
             have = set(ov.get("notes") or [])
@@ -811,7 +811,7 @@ class Engine:
         return d
 
     def _safety_of(self, d: dict) -> dict:
-        """조정안의 dwell time 변경 점검과, RTPLAN에 적힌 위치 정보."""
+        """Check of the dwell time changes in the adjusted plan, and the position information written in the RTPLAN."""
         from ebrtbt import safety
         out: dict = {}
         try:
@@ -823,11 +823,11 @@ class Engine:
                     out["proposed"] = safety.change_checks(p["dwell_times_s"], ini["dwell_times_s"], ch, self.cfg())
                 key = (d["case"], d["fraction"])
                 if key not in self._positions:
-                    # 세션을 열지 않고 RTPLAN만 찾는다 (세션 열기는 수십 초가 걸려 케이스 선택이 느려진다)
+                    # Locate only the RTPLAN without opening a session (opening a session takes tens of seconds and slows down case selection)
                     src = scan_dicom(find_case(self.data / key[0]).fractions[key[1]], recursive=False)["RTPLAN"][0]
                     self._positions[key] = safety.file_times(src)[1]
                 out["positions"] = self._positions[key]
-        except Exception as ex:                              # 점검이 실패해도 화면은 열려야 한다
+        except Exception as ex:                              # the screen must open even if the check fails
             out["error"] = f"{type(ex).__name__}: {ex}"
         return out
 
@@ -862,7 +862,7 @@ class Engine:
                 "total_time_s": round(float(t.sum()), 1)}
 
     def worksheet(self, case: str, fx: int, body: dict) -> dict:
-        """계획 작업표: 초기안·조정안·편집안의 지표와 기준점 선량을 같은 계산으로 다시 구한다."""
+        """Plan worksheet: recompute the metrics and reference-point doses of the initial, adjusted and edited plans with the same calculation."""
         if (case, fx) in self.busy:
             raise RuntimeError("이 fraction은 지금 계산 중입니다. 끝난 뒤 다시 시도하십시오.")
         s = self.session(case, fx)
@@ -894,7 +894,7 @@ class Engine:
             raise ValueError("확인자 이름을 입력하십시오.")
         s, t, t0 = self._dwell(case, fx, body)
         choice = body.get("choice", "edited")
-        metrics, report = check(s, t, t0)                    # 확정 직전에 다시 검사한다
+        metrics, report = check(s, t, t0)                    # re-check right before confirmation
         override = str(body.get("override_reason", "")).strip()
         from ebrtbt import safety
         saf = safety.change_checks(t, t0, self._channel_of(case, fx), self.cfg())
@@ -912,14 +912,14 @@ class Engine:
         if choice != "initial":
             from brachyplan.io.rtplan_writer import write_rtplan
             src = scan_dicom(s.fraction.folder, recursive=False)["RTPLAN"][0]
-            # 원본 RTPLAN이 계산에 쓴 것과 같은지 확인한다 (계산 뒤 파일이 교체됐으면 검증한 계획이 아니다)
+            # Verify the original RTPLAN is the same one used for calculation (if the file was replaced after calculation, it is not the validated plan)
             on_disk = np.asarray(safety.file_times(src)[0], dtype=float)
             if on_disk.shape != np.shape(t0) or not np.allclose(on_disk, t0, atol=0.05):
                 raise RuntimeError("원본 RTPLAN이 계산 이후 바뀌었습니다. '정합부터 다시 계산'을 한 뒤 확정하십시오.")
             dst = self.outgoing / f"{case}_fx{fx}_{stamp}_RTPLAN.dcm"
             rep = write_rtplan(src, str(dst), t, label_suffix="_ADJ",
                                description="ebrtbt adjusted dwell times (RESEARCH, UNAPPROVED)")
-            # 저장한 파일을 다시 읽어 확인한다. 다르면 내보내지 않는다.
+            # Re-read the saved file to verify it. If it differs, do not export.
             rb = safety.readback(src, str(dst), saf["summary"]["times_to_save_s"])
             if not rb["ok"]:
                 bad = dst.with_name(dst.name + ".REJECTED")
@@ -945,7 +945,7 @@ class Engine:
         hist["current"] = record
         write_json(path, hist)
         plan = read_json(self.f(case, fx, "plan.json"), None)
-        if plan is not None:                                 # 초기안·조정안·의사 최종안 짝
+        if plan is not None:                                 # the set of initial plan, adjusted plan and physician's final plan
             plan["physician_final"] = {k: record[k] for k in
                                        ("time", "reviewer", "choice", "dwell_times_s", "guard_verdict")}
             write_json(self.f(case, fx, "plan.json"), plan)
@@ -961,7 +961,7 @@ class Handler(BaseHTTPRequestHandler):
     engine: Engine
     token: str
 
-    def log_message(self, fmt, *a):                          # 요청 로그는 남기지 않는다
+    def log_message(self, fmt, *a):                          # do not keep request logs
         pass
 
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
@@ -1006,7 +1006,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, path.read_bytes(), ctype)
 
     def _case_fx(self, parts: list[str]) -> tuple[str, int] | None:
-        """/api/cases/<id>/fx/<k>/... 에서 케이스와 fraction을 꺼내 검증한다."""
+        """Extract and validate the case and fraction from /api/cases/<id>/fx/<k>/... ."""
         if len(parts) < 5 or parts[3] != "fx" or not SAFE_ID.match(parts[2]) or not parts[4].isdigit():
             return None
         case, fx = parts[2], int(parts[4])

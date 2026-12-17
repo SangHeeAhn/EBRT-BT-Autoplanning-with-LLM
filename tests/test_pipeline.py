@@ -1,4 +1,4 @@
-"""합성 팬텀으로 전체 경로를 검증한다 — 로딩, EBRT 선량, voxel 누적, 정합, 에이전트, 가드."""
+"""Verify the whole path with a synthetic phantom — loading, EBRT dose, voxel accumulation, registration, agent, guard."""
 
 import json
 import tempfile
@@ -37,7 +37,7 @@ class FakeResult:
 
 
 class FakeClient:
-    """LM Studio 대역. 받은 메시지를 기록하고 정해진 응답을 돌려준다."""
+    """Stand-in for LM Studio. Records the messages received and returns a preset response."""
 
     def __init__(self, payload=None, fn=None):
         self.payload, self.fn = payload, fn
@@ -86,7 +86,7 @@ class TestLoading(SyntheticCase):
         self.assertEqual(s.course.n_remaining, 4)
         self.assertIn("HR_CTV", s.course.delivered[0].metrics)
         self.assertEqual(len(s.fraction.ctx.plan.dwells), 18)
-        # 합성 초기안은 HR-CTV D90 = 5.5 Gy로 맞춰 만들었다
+        # the synthetic initial plan was built to give HR-CTV D90 = 5.5 Gy
         self.assertAlmostEqual(s.fraction.evaluate(s.fraction.initial_t)["HR_CTV"]["D90_Gy"],
                                5.5, delta=0.25)
 
@@ -94,15 +94,15 @@ class TestLoading(SyntheticCase):
         files = scan_dicom(self.uniform / "ebrt")
         plan = load_ebrt(files)
         self.assertEqual(plan.phases[0].fractions, 25)
-        centre = np.array([[12.0, -8.0, 30.0]])              # EBRT 좌표의 골반 중심
+        centre = np.array([[12.0, -8.0, 30.0]])              # pelvis centre in EBRT coordinates
         self.assertAlmostEqual(float(plan.physical_at(centre)[0]), 45.0, delta=0.05)
         self.assertAlmostEqual(float(plan.eqd2_at(centre, 3.0)[0]), 43.2, delta=0.05)
         self.assertAlmostEqual(float(plan.eqd2_at(centre, 10.0)[0]), 44.25, delta=0.05)
         self.assertEqual(float(plan.physical_at(np.array([[5000.0, 0, 0]]))[0]), 0.0)
-        # 균일 팬텀: 환자별 EBRT DVH 지표가 처방 균일 가정과 같아야 한다
+        # uniform phantom: the per-patient EBRT DVH metrics must equal the uniform-prescription assumption
         s = self.session(self.uniform)
         self.assertAlmostEqual(s.course.ebrt.metrics_eqd2["Rectum"]["D2cm3_Gy"], 43.2, delta=0.1)
-        # boost 팬텀: 직장 D2cm3가 균일 가정보다 높다
+        # boost phantom: rectum D2cm3 is higher than under the uniform assumption
         b = self.session(self.boost)
         self.assertGreater(b.course.ebrt.metrics_eqd2["Rectum"]["D2cm3_Gy"], 46.0)
 
@@ -119,7 +119,7 @@ class TestLoading(SyntheticCase):
 
 class TestVoxel(SyntheticCase):
     def test_uniform_ebrt_voxel_equals_dvh_sum(self):
-        """EBRT가 균일하면 voxel 누적과 표준 DVH 합산이 같아야 한다."""
+        """If EBRT is uniform, voxel accumulation and the standard DVH summation must agree."""
         s = self.session(self.uniform, fraction=1)
         m = RigidMapping.from_translation(self.truth_shift(self.uniform, 1))
         bg = build_background(s.fraction.ctx, s.ebrt_plan, m, s.cfg)
@@ -143,7 +143,7 @@ class TestVoxel(SyntheticCase):
         _, rep = check(s, t)
         row = next(r for r in rep.rows if r.constraint.key == "Rectum.D2cm3_Gy")
         self.assertGreater(vox["Rectum"]["D2cm3_Gy"], row.projection.total + 0.5)
-        far = RigidMapping.from_translation([900.0, 0.0, 0.0])          # 선량 격자 밖
+        far = RigidMapping.from_translation([900.0, 0.0, 0.0])          # outside the dose grid
         bad = build_background(s.fraction.ctx, s.ebrt_plan, far, s.cfg)
         self.assertTrue(bad.notes)
 
@@ -163,10 +163,10 @@ class TestVoxel(SyntheticCase):
         vary = VoxelAwareProblem(kernels=K, objectives=objs(), channel_of=ch, lam_smooth=0.05,
                                  voxel_dose_max={"O": np.linspace(0.5, 4.0, 30)})
         self.assertLess(check_gradient(vary, t), 1e-5)
-        self.assertEqual(vary._obj_by_name["O"].weight_over, 5.0)      # 부작용 없음
+        self.assertEqual(vary._obj_by_name["O"].weight_over, 5.0)      # no side effects
         r = optimize_dwell_times(vary)
         self.assertLess(r.kkt_residual, 1e-3)
-        vary.set_weights({"structures": {"O": {"dose_max": 6.0}}})     # 스칼라를 2배 -> 상한도 2배
+        vary.set_weights({"structures": {"O": {"dose_max": 6.0}}})     # 2x the scalar -> the upper limit is 2x too
         self.assertLess(vary.value(t), base.value(t) + 1e9)
         self.assertLess(check_gradient(vary, t), 1e-5)
 
@@ -215,7 +215,7 @@ class TestRegistration(SyntheticCase):
             r = qa["structures"][name]
             self.assertGreater(r["dsc"], 0.85, name)
             self.assertGreaterEqual(r["dsc"], r["dsc_rigid"] - 0.02, name)
-        # 캐시가 생기고 다시 열면 그것을 쓴다
+        # a cache is created and is used on reopening
         self.assertTrue((self.work / "BST001" / "registration" / "fx1_to_ebrt.npz").is_file())
         again = self.session(self.boost, fraction=1, registration="dir")
         np.testing.assert_allclose(again.mapping.field, s.mapping.field)
@@ -225,16 +225,16 @@ class TestAgent(SyntheticCase):
     def test_rule_arm_passes_guard(self):
         s = self.session(self.uniform)
         o = plan_fraction(s, arm="rule", **QUIET)
-        self.assertEqual(o.initial_guard.verdict, "reject")            # 초기안은 D90 미달
+        self.assertEqual(o.initial_guard.verdict, "reject")            # the initial plan falls short on D90
         self.assertEqual(o.status, "proposed")
         self.assertTrue(o.proposed_guard.passed)
-        # 가드 결과는 dwell time에서 독립적으로 다시 계산한 값과 같아야 한다
+        # the guard result must equal the value recomputed independently from the dwell times
         m, rep = check(s, o.proposed_t, o.initial_t)
         self.assertEqual(rep.verdict, o.proposed_guard.verdict)
         d90 = next(r for r in rep.rows if r.constraint.key == "HR_CTV.D90_Gy").projection.total
         self.assertGreater(d90, 85.0)
-        self.assertLess(d90, 95.0)                                     # 정규화로 aim 범위 안
-        json.dumps(o.to_json())                                        # 직렬화 가능
+        self.assertLess(d90, 95.0)                                     # within the aim range after normalization
+        json.dumps(o.to_json())                                        # serializable
 
     def test_text_and_vlm_arms_differ_only_by_images(self):
         payload = {"reasoning": "직장 여유가 있어 표적을 유지합니다.", "adjustments": [
@@ -258,10 +258,10 @@ class TestAgent(SyntheticCase):
         imgs = [c for c in seen["vlm"] if c["type"] == "image_url"]
         self.assertEqual(len(imgs), 2)
         self.assertTrue(imgs[0]["image_url"]["url"].startswith("data:image/png;base64,"))
-        self.assertEqual(seen["vlm"][0]["text"], seen["text"])         # 문장은 동일
+        self.assertEqual(seen["vlm"][0]["text"], seen["text"])         # the text is identical
 
     def test_plan_tools_are_offered_and_called(self):
-        """계획 조회 도구: 미리 조회한 결과가 프롬프트에 들어가고, 모델이 부른 도구가 실행·기록된다."""
+        """Plan query tools: pre-queried results go into the prompt, and tools called by the model are executed and recorded."""
         import copy
         payload = {"reasoning": "직장 쪽 가중치를 올립니다.", "adjustments": [
             {"structure": "Rectum", "field": "weight_over", "value": 2.0}]}
@@ -296,7 +296,7 @@ class TestAgent(SyntheticCase):
         self.assertGreater(sum(a["llm_proposals"] for a in o.attempts), 0)
         json.dumps(o.to_json())
 
-        # 미리 돌려 보기는 상태를 바꾸지 않는다
+        # a dry run does not change state
         from ebrtbt.agent.orchestrator import build_problem, target_normalizer
         from ebrtbt.agent.plan_tools import PlanToolbox
         from ebrtbt.budget import fraction_goals
@@ -327,7 +327,7 @@ class TestAgent(SyntheticCase):
         o = plan_fraction(self.session(self.uniform, cfg=cfg), arm="text", client=client, **QUIET)
         self.assertTrue(o.tools["unsupported"])
         self.assertEqual(o.tools["n_calls"], 0)
-        self.assertGreater(sum(a["llm_proposals"] for a in o.attempts), 0)     # 도구 없이도 모델 제안은 받는다
+        self.assertGreater(sum(a["llm_proposals"] for a in o.attempts), 0)     # model proposals are still received without tools
         self.assertTrue(any("도구 호출을 받지 않아" in n for n in o.notes))
 
     def test_tools_off_leaves_prompt_unchanged(self):
@@ -341,7 +341,7 @@ class TestAgent(SyntheticCase):
         self.assertEqual(o.tools, {})
 
     def test_sent_images_are_recorded_per_call(self):
-        """모델에 보낸 그림을 호출 순서대로 그대로 남긴다 (화면의 "모델이 본 영상")."""
+        """Keep the images sent to the model as is, in call order (the "images the model saw" view in the UI)."""
         import base64
         payload = {"reasoning": "직장 여유가 있어 표적을 유지합니다.", "adjustments": [
             {"structure": "Rectum", "field": "weight_over", "value": 2.0}]}
@@ -354,9 +354,9 @@ class TestAgent(SyntheticCase):
         for x, call in zip(o.sent_images, client.calls):
             urls = [c["image_url"]["url"] for c in call[1]["content"] if c["type"] == "image_url"]
             sent = [base64.b64decode(u.split(",", 1)[1]) for u in urls]
-            self.assertEqual(sent, [x["slices"], x["dvh"]])            # 보낸 것과 바이트까지 같다
-        self.assertNotIn("sent_images", o.to_json())                   # 그림은 json에 넣지 않는다
-        client = FakeClient(payload)                                   # 기본값은 쌓지 않는다
+            self.assertEqual(sent, [x["slices"], x["dvh"]])            # byte-identical to what was sent
+        self.assertNotIn("sent_images", o.to_json())                   # images are not put into the json
+        client = FakeClient(payload)                                   # by default nothing is accumulated
         o = plan_fraction(self.session(self.uniform, cfg=cfg), arm="vlm", client=client, **QUIET)
         self.assertEqual(o.sent_images, [])
 
@@ -370,7 +370,7 @@ class TestAgent(SyntheticCase):
         self.assertIn(123.4, o.audit["unmatched"])
 
     def test_destructive_model_cannot_get_past_guard(self):
-        """모델이 표적을 포기하는 제안만 해도 위반안이 '제시' 상태가 되지 않는다."""
+        """Even if the model only makes proposals that give up the target, a violating plan never reaches the 'presented' state."""
         payload = {"reasoning": "표적 가중치를 없앱니다.", "adjustments": [
             {"structure": "HR_CTV", "field": "weight_under", "value": 0.0},
             {"structure": "HR_CTV", "field": "dose_min", "value": 0.0}]}

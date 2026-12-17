@@ -1,4 +1,4 @@
-// 화면 상태와 서버 통신. 기존 webapp/app.js의 흐름을 그대로 옮겼다.
+// Screen state and server communication. The flow of the old webapp/app.js was carried over as is.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useSyncExternalStore } from "react"
 
@@ -24,15 +24,15 @@ export const S = {
   plan: "initial",
   layer: { bt: "total3", ebrt: "physical" } as Record<View, string>,
   k: { bt: 0, ebrt: 0 } as Record<View, number>,
-  plane: "ax" as "ax" | "co" | "sa",                                      // 보는 단면
-  cut: { bt: { j: 0, i: 0 }, ebrt: { j: 0, i: 0 } } as Record<View, { j: number; i: number }>,   // coronal(j) · sagittal(i) 위치
+  plane: "ax" as "ax" | "co" | "sa",                                      // plane being viewed
+  cut: { bt: { j: 0, i: 0 }, ebrt: { j: 0, i: 0 } } as Record<View, { j: number; i: number }>,   // coronal(j) · sagittal(i) position
   isoOff: new Set<number>(),
-  fusedDeform: false,                                                     // 겹쳐 보는 EBRT CT를 변형 정합으로 옮긴 것으로 볼지 (기본: 강체)                                              // 끈 등선량선 (순번)
+  fusedDeform: false,                                                     // whether to view the overlaid EBRT CT as moved by deformable registration (default: rigid)                                              // isodose lines turned off (index)
   range: null as null | [number, number],
   opacity: 0.45,
-  winA: null as null | [number, number],   // 바탕 영상(BT CT 또는 EBRT 화면의 EBRT CT)의 [level, width]. null = 기본값
-  winB: [40, 400] as [number, number],     // BT 화면에 겹치는 EBRT CT의 [level, width]
-  tile: 16,                               // 바둑판 한 칸 크기 [복셀]
+  winA: null as null | [number, number],   // [level, width] of the base image (BT CT, or the EBRT CT on the EBRT screen). null = default
+  winB: [40, 400] as [number, number],     // [level, width] of the EBRT CT overlaid on the BT screen
+  tile: 16,                               // size of one checkerboard tile [voxels]
   fusion: "bt" as "bt" | "ebrt" | "blend" | "checker" | "color",
   mix: 0.5,
   wash: true,
@@ -43,10 +43,10 @@ export const S = {
   editedGuard: null as any,
   editedKey: "",
   editedRev: 0,
-  editSeq: 0,          // 편집값이 바뀔 때마다 오른다 (늦게 온 검증 응답을 버리는 데 쓴다)
-  zoom: 1,           // 화면 배율 (1 = 창에 맞춤)
-  pan: [0, 0] as [number, number],   // 화면 이동 [px]
-  only: "",          // 주소의 ?only=<케이스> : 그 케이스만 목록에 보인다 (시연·캡처용)
+  editSeq: 0,          // goes up every time the edited values change (used to discard validation responses that arrive late)
+  zoom: 1,           // screen zoom (1 = fit to window)
+  pan: [0, 0] as [number, number],   // screen pan [px]
+  only: "",          // ?only=<case> in the URL: only that case is shown in the list (for demos and captures)
   editedMsg: "",
   lastUpdated: "",
   upload: { active: false, done: 0, total: 0, msg: "" },
@@ -80,13 +80,13 @@ export async function api(path: string, opt: any = {}): Promise<any> {
   return j
 }
 /**
- * 화면에 쓰는 BT 계획 이름. 폴더 번호(fx<k>)는 계획 순번(Fraction Group)이지 치료 회차가 아니다.
- * 한 계획이 맡는 횟수는 RTPLAN의 Number of Fractions Planned이고, 판정하는 총 EQD2는 그 횟수 전체에 대한 값이다.
+ * BT plan name used on screen. The folder number (fx<k>) is the plan index (Fraction Group), not the treatment fraction.
+ * The number of fractions one plan covers is the RTPLAN's Number of Fractions Planned, and the total EQD2 being judged is the value for all of those fractions.
  */
 export const planLabel = (k: number | string, n?: number | null) => `BT 계획 ${k}${n ? ` (${n} fx)` : ""}`
 export const fxPath = (p = "") => `/api/cases/${S.sel!.case}/fx/${S.sel!.fx}${p}`
 
-// ---------------------------------------------------------------- 설정
+// ---------------------------------------------------------------- settings
 export async function refreshHealth() {
   try { S.health = await api("/api/health"); S.healthError = false } catch { S.healthError = true }
   emit()
@@ -100,7 +100,7 @@ export async function saveSettings(patch: any) {
   refreshHealth()
 }
 
-// ---------------------------------------------------------------- 올리기
+// ---------------------------------------------------------------- upload
 export async function upload(files: File[]) {
   files = files.filter((f) => f.size > 0 && !/\.(txt|json|png|jpg|pdf|xml|zip)$/i.test(f.name) && f.name !== "DICOMDIR")
   const U = S.upload
@@ -132,11 +132,11 @@ export async function upload(files: File[]) {
   U.active = false; emit()
 }
 
-// ---------------------------------------------------------------- 케이스
+// ---------------------------------------------------------------- cases
 export async function refreshCases() {
   let d
   try { d = await api("/api/cases") } catch { return }
-  // 정리되지 않은 원본 폴더(BT fraction도 EBRT도 없는 것)는 목록에서 뺀다
+  // Unsorted raw folders (those with neither BT fractions nor EBRT) are left out of the list
   S.cases = d.cases.filter((c: any) => (c.fractions.length || c.has_ebrt) && (!S.only || c.id === S.only)); emit()
   if (S.sel) {
     const c = d.cases.find((x: any) => x.id === S.sel!.case), f = c && c.fractions.find((x: any) => x.fx === S.sel!.fx)
@@ -190,7 +190,7 @@ async function loadVolumes() {
     if (!S.detail || S.detail !== d) return
     S.vol = { bt, ebrt }; S.volKey = key; S.dose = {}; S.doseKey = ""
     S.hidden = new Set([...(bt?.meta.structures || []), ...(ebrt?.meta.structures || [])].filter((s: any) => !s.known).map((s: any) => s.name))
-    // 처음 위치: BT는 dwell 위치의 가운데, EBRT는 격자 가운데
+    // Initial position: for BT the middle of the dwell positions, for EBRT the middle of the grid
     if (bt) { const dw = bt.meta.dwells, mid = (key: string, fallback: number) => (dw.length ? Math.round(dw.reduce((a: number, p: any) => a + p[key], 0) / dw.length) : fallback)
       S.k.bt = mid("k", bt.meta.shape[0] >> 1); S.cut.bt = { j: mid("j", bt.meta.shape[1] >> 1), i: mid("i", bt.meta.shape[2] >> 1) } }
     if (ebrt) { S.k.ebrt = ebrt.meta.shape[0] >> 1; S.cut.ebrt = { j: ebrt.meta.shape[1] >> 1, i: ebrt.meta.shape[2] >> 1 } }
@@ -202,13 +202,13 @@ async function loadVolumes() {
     delete S.dose.proposed
     if (d.plan && d.plan.proposed) S.dose.proposed = new Uint16Array(await api(fxPath("/dose?plan=proposed"), { binary: true }))
     if (S.detail !== d) return
-    S.doseKey = dk                       // 받는 데 성공한 뒤에 기록한다 (실패하면 다음 번에 다시 받는다)
+    S.doseKey = dk                       // recorded only after the download succeeds (on failure it is downloaded again next time)
     if (S.plan !== "edited" || !S.dose.edited) S.plan = S.dose.proposed ? "proposed" : "initial"
     emit()
   }
 }
 
-// ---------------------------------------------------------------- 동작
+// ---------------------------------------------------------------- actions
 export async function runPlan() {
   try { await api(fxPath("/run"), { body: { arm: S.health?.settings?.arm || "vlm" } }) } catch (e: any) { alert(e.message) }
   refreshCases()
@@ -218,7 +218,7 @@ export async function reprepare() {
   try { await api(fxPath("/prepare"), { body: { force: true } }) } catch (e: any) { alert(e.message) }
   refreshCases()
 }
-/** 정합 결과는 그대로 두고 화면용 데이터만 다시 만든다 (새로 추가된 표시 기능을 쓰기 위해). */
+/** Leave the registration result as is and rebuild only the display data (to use newly added display features). */
 export async function rebuildView() {
   try { await api(fxPath("/view"), { body: {} }) } catch (e: any) { alert(e.message) }
   refreshCases()
@@ -226,7 +226,7 @@ export async function rebuildView() {
 export function setEdited(arr: number[], msg = "") { S.edited = arr.slice(); S.editedRev++; S.editSeq++; S.editedGuard = null; S.editedMsg = msg; emit() }
 export async function validateEdited() {
   S.editedMsg = "검증 중…"; emit()
-  // 응답이 오기 전에 케이스를 바꾸거나 값을 더 고쳤으면 그 응답은 버린다 (다른 계획의 판정이 표시되면 안 된다)
+  // If the case was switched or more values were edited before the response arrived, discard that response (another plan's verdict must not be displayed)
   const sel = S.sel, seq = S.editSeq
   const stale = () => S.sel !== sel || S.editSeq !== seq
   try {

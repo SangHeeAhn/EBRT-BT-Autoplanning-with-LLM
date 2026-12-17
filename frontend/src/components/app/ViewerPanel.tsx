@@ -23,7 +23,7 @@ function Segmented<T extends string>({ items, value, onChange }: { items: readon
   </div>
 }
 
-/** 영상 하나의 밝기 창 (level / width). 미리 정한 값 또는 직접 입력. */
+/** Brightness window (level / width) of one image. Preset values or manual entry. */
 function WindowLevel({ label, value, onChange }: { label: string; value: [number, number]; onChange: (v: [number, number]) => void }) {
   const hit = PRESETS.find(([, p]) => p[0] === value[0] && p[1] === value[1])
   return <Field label={label}>
@@ -35,15 +35,15 @@ function WindowLevel({ label, value, onChange }: { label: string; value: [number
   </Field>
 }
 
-/** 영상 안 오른쪽의 선량 색 막대. 위·아래 손잡이를 끌어 색으로 칠하는 선량 범위를 바꾼다.
- *  가운데 띠를 끌면 범위 전체가 움직이고, 두 번 누르면 기본 범위로 돌아간다. */
+/** Dose colour bar at the right inside the image. Drag the top/bottom handles to change the dose range painted in colour.
+ *  Dragging the middle band moves the whole range; double-clicking restores the default range. */
 function DoseBar({ vmin, vmax, base, levels, unit, diff, isoOn, isoOff, dim, onChange, onReset }: {
   vmin: number; vmax: number; base: number[]; levels: number[]; unit: string; diff: boolean
   isoOn: boolean; isoOff: Set<number>; dim: boolean; onChange: (r: [number, number]) => void; onReset: () => void
 }) {
   const track = useRef<HTMLDivElement>(null)
   const drag = useRef<null | { which: "min" | "max" | "both"; y: number; start: [number, number]; top: number }>(null)
-  const [held, setHeld] = useState<number | null>(null)          // 끄는 동안에는 눈금 전체 범위를 고정한다
+  const [held, setHeld] = useState<number | null>(null)          // while dragging, keep the full scale range fixed
   const top = held ?? Math.max(base[1] * 1.3, vmax)
   const step = top < 5 ? 0.05 : top < 30 ? 0.5 : 1
   const show = (x: number) => (top < 5 ? x.toFixed(2) : top < 30 ? x.toFixed(1) : String(Math.round(x)))
@@ -74,7 +74,7 @@ function DoseBar({ vmin, vmax, base, levels, unit, diff, isoOn, isoOff, dim, onC
     <div className="mb-2 text-right text-[0.7rem] leading-none text-neutral-300">{unit}</div>
     <div ref={track} className="relative min-h-0 flex-1" onDoubleClick={onReset}>
       <div className="absolute inset-y-0 right-0 w-3.5 overflow-hidden rounded-[4px] bg-neutral-800 ring-1 ring-white/30">
-        {/* 범위 위쪽은 색표의 끝 색으로 칠해진다 */}
+        {/* above the range is painted with the end colour of the colour map */}
         {!diff && <div className="absolute inset-x-0 top-0" style={{ bottom: `${hi}%`, background: "rgb(128,0,0)" }} />}
         {diff && <div className="absolute inset-x-0 top-0 flex" style={{ bottom: `${hi}%` }}><div className="flex-1 bg-[rgb(40,130,255)]" /><div className="flex-1 bg-[rgb(255,70,60)]" /></div>}
         <div className="absolute inset-x-0 cursor-grab touch-none active:cursor-grabbing" {...grab("both")}
@@ -99,8 +99,8 @@ function DoseBar({ vmin, vmax, base, levels, unit, diff, isoOn, isoOff, dim, onC
   </div>
 }
 
-/** 보조 단면 (작은 창). 크게 보는 단면이 어디를 지나는지 노란 선으로 보여 준다.
- *  누르면 그 점으로 단면 위치가 옮겨 가고, 제목을 누르면 그 단면을 크게 본다. */
+/** Auxiliary plane (small window). A yellow line shows where the enlarged plane passes through.
+ *  Clicking moves the plane position to that point; clicking the title enlarges that plane. */
 function MiniPlane({ plane }: { plane: Plane }) {
   const S = useStore()
   const cv = useRef<HTMLCanvasElement>(null), down = useRef(false)
@@ -110,7 +110,7 @@ function MiniPlane({ plane }: { plane: Plane }) {
   return <div className="w-[clamp(9rem,11vw,15rem)] overflow-hidden rounded-lg bg-black/80 ring-1 ring-white/25 backdrop-blur-sm">
     <button className="flex w-full items-center justify-between px-2 py-1 text-xs text-neutral-200 transition-colors hover:bg-white/15" title="이 단면을 크게 보기"
       onClick={() => set({ plane, zoom: 1, pan: [0, 0] })}><span className="font-semibold">{PLANES.find(([k]) => k === plane)![1]}</span><span className="tabular-nums text-neutral-400">{n + 1}</span></button>
-    {/* 정사각 칸 안에 비율을 지켜 놓는다 */}
+    {/* placed inside a square cell, keeping the aspect ratio */}
     <div className="flex aspect-square items-center justify-center">
       <canvas ref={cv} className="cursor-crosshair touch-none" style={{ aspectRatio: String(a), ...(a >= 1 ? { width: "100%" } : { height: "100%" }) }}
         onPointerDown={(e) => { down.current = true; e.currentTarget.setPointerCapture(e.pointerId); pick(e) }}
@@ -125,7 +125,7 @@ export function ViewerPanel() {
   const drag = useRef<null | { x: number; y: number; which: "winA" | "winB"; start: [number, number] }>(null)
   const panDrag = useRef<null | { x: number; y: number; start: [number, number] }>(null)
   const [read, setRead] = useState<any>(null), [mini, setMini] = useState(true)
-  const [show3d, setShow3d] = useState(() => new URLSearchParams(location.search).get("v3d") === "1")   // 주소의 ?v3d=1 : 3D 창을 연 채로 시작 (캡처용)
+  const [show3d, setShow3d] = useState(() => new URLSearchParams(location.search).get("v3d") === "1")   // ?v3d=1 in the URL: start with the 3D window open (for screenshots)
   const v = S.vol[S.view]
   const fused = S.view === "bt" && !!v?.arr.ebrt_image
   const winA = S.winA || defaultWindow(S.view)
@@ -137,14 +137,14 @@ export function ViewerPanel() {
     const wheel = (e: WheelEvent) => {
       const vv = Store.vol[Store.view]; if (!vv) return
       e.preventDefault()
-      if (e.ctrlKey) { zoomBy(e.deltaY > 0 ? 1 / 1.15 : 1.15); return }     // Ctrl + 휠: 확대·축소
+      if (e.ctrlKey) { zoomBy(e.deltaY > 0 ? 1 / 1.15 : 1.15); return }     // Ctrl + wheel: zoom in/out
       setSlice(sliceIndex() + (e.deltaY > 0 ? 1 : -1)); emit()
     }
     el.addEventListener("wheel", wheel, { passive: false })
     return () => { ro.disconnect(); el.removeEventListener("wheel", wheel) }
   }, [])
 
-  // 영상 위에서 끌면 밝기 창이 바뀐다: 좌우 = width, 상하 = level. Shift를 누르면 겹친 EBRT CT 쪽.
+  // Dragging on the image changes the brightness window: horizontal = width, vertical = level. With Shift held, the overlaid EBRT CT.
   const onDown = (e: React.MouseEvent) => {
     if (!v) return
     if (e.button === 1 || (e.button === 0 && e.altKey)) { e.preventDefault(); panDrag.current = { x: e.clientX, y: e.clientY, start: Store.pan }; return }
@@ -171,7 +171,7 @@ export function ViewerPanel() {
     : "EBRT CT 좌표. " + (m.phases || []).map((p: any) => `${p.label || "plan"} ${p.fractions} fx, 최대 ${p.max_gy} Gy`).join(" / ")
 
   return <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4">
-    {/* 선량 */}
+    {/* Dose */}
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
       <Segmented items={[["bt", "BT 누적 EQD2"], ["ebrt", "EBRT"]] as const} value={S.view} onChange={(k) => set({ view: k, range: null, winA: null })} />
       <Segmented items={PLANES} value={S.plane} onChange={(k) => set({ plane: k, zoom: 1, pan: [0, 0] })} />
@@ -198,7 +198,7 @@ export function ViewerPanel() {
       <Field label="선 굵기"><input type="range" min={0.5} max={2.5} step={0.25} value={S.lineW} onChange={(e) => set({ lineW: +e.target.value })} className="w-24 accent-primary" /></Field>
     </div>
 
-    {/* 영상과 정합 확인 */}
+    {/* Images and registration check */}
     {v && <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-xl border px-3 py-2.5">
       {fused && <Segmented items={FUSION} value={S.fusion} onChange={(k) => set({ fusion: k })} />}
       {fused && S.fusion !== "bt" && v.arr.ebrt_image_def && <Check label="변형 정합으로 옮긴 영상" checked={S.fusedDeform} onChange={(e) => set({ fusedDeform: e.target.checked })}
@@ -232,7 +232,7 @@ export function ViewerPanel() {
             <button className={zoomBtn} onClick={() => zoomBy(1.25)} aria-label="확대"><ZoomIn className="size-4" /></button>
             <button className={zoomBtn} onClick={() => set({ zoom: 1, pan: [0, 0] })} aria-label="창에 맞춤" title="창에 맞춤"><Maximize className="size-4" /></button>
           </div>
-          {/* 보조 단면: 나머지 두 단면 */}
+          {/* Auxiliary planes: the other two planes */}
           <div className="absolute bottom-11 left-3 flex items-end gap-2">
             {mini && PLANES.filter(([k]) => k !== S.plane).map(([k]) => <MiniPlane key={k} plane={k} />)}
             <button className="rounded-lg bg-black/65 px-2 py-1 text-xs text-neutral-200 backdrop-blur-sm transition-colors hover:bg-white/15" onClick={() => setMini(!mini)}>{mini ? "보조 단면 숨기기" : "보조 단면 보기"}</button>

@@ -1,8 +1,8 @@
-# 이 PC(Windows, Python 3.12)에서 시험한 버전. 서버에서도 같은 버전을 권장한다.
+# Versions tested on this PC (Windows, Python 3.12). The same versions are recommended on the server.
 numpy==2.5.1
 scipy==1.18.0
 pydicom==3.0.2
-# DIR (run_accumulate / voxel 누적). 없으면 처방 균일 가정과 환자별 DVH 합산만 동작한다.
+# DIR (run_accumulate / voxel accumulation). Without it, only the uniform prescription assumption and patient-specific DVH summation work.
 SimpleITK==2.5.8
-# VLM arm과 그림 저장. 없으면 rule / text arm만 동작한다.
+# VLM arm and saving figures. Without it, only the rule / text arms work.
 matplotlib==3.11.1

@@ -1,14 +1,14 @@
-"""남은 선량 여유 -> 이번 fraction의 물리선량 목표.
+"""Remaining dose budget -> physical dose goals for this fraction.
 
-누적 EQD2 제약에서 EBRT 항과 완료한 BT fraction을 빼고, 남은 여유를 남은 횟수로
-균등 분할했을 때의 fraction당 물리선량을 구한다. 이 값이 기존 볼록 최적화기의
-목표(Goal)가 된다. 비선형 EQD2 공간에서 직접 최적화하지 않으므로 최적화기는
-그대로 볼록이고 전역 최적이 보장된다.
+Subtract the EBRT term and the completed BT fractions from the cumulative EQD2 constraint, and compute the
+physical dose per fraction when the remaining budget is split evenly over the remaining fractions. This value
+becomes the goal (Goal) of the existing convex optimizer. Since the optimization is not done directly in
+nonlinear EQD2 space, the optimizer stays convex and the global optimum is guaranteed.
 
-    aim   -> soft goal        limit -> hard goal (필수)
+    aim   -> soft goal        limit -> hard goal (mandatory)
 
-brachyplan.agent.embrace2.goals_from_embrace2 의 일반화다 (그쪽은 EBRT 45 Gy/25 fx
-균일, 완료 fraction 없음만 다룬다).
+A generalization of brachyplan.agent.embrace2.goals_from_embrace2 (which handles only uniform
+EBRT 45 Gy/25 fx with no completed fractions).
 """
 
 from __future__ import annotations
@@ -30,26 +30,26 @@ def fraction_goals(
     basis: str | None = None,
     available_structures: set[str] | None = None,
 ) -> tuple[list[Goal], list[dict]]:
-    """이번 fraction의 목표 목록과 계산 근거 표를 돌려준다."""
+    """Return the list of goals for this fraction and a table of the calculation basis."""
     basis = basis or cfg.get("ebrt", "basis", "prescription")
     margin = float(cfg.get("agent", "limit_margin_gy", 0.0) or 0.0)
     goals: list[Goal] = []
     rows: list[dict] = []
 
-    # agent.point_objectives에 적은 OAR 기준점(예: RV_point)은 최적화 목표에 넣는다. 기본은 비어 있다.
-    # 호출부가 available_structures에 그 이름을 넣어 줄 때만 들어간다 (계획에 그 점이 있을 때).
+    # OAR reference points listed in agent.point_objectives (e.g. RV_point) are included in the optimization goals. Empty by default.
+    # Included only when the caller puts that name in available_structures (when the plan has that point).
     points = set(cfg.get("agent", "point_objectives", None) or [])
     for c in cfg.constraints:
         if c.metric not in DVH_METRICS and not (
                 c.metric == "point_Gy" and c.kind == "max" and c.structure in points
                 and available_structures is not None and c.structure in available_structures):
-            continue                      # 그 밖의 point 지표는 최적화 목표로 쓰지 않는다 (가드에서만 검사)
+            continue                      # other point metrics are not used as optimization goals (checked only by the guard)
         if available_structures is not None and c.structure not in available_structures:
             continue
         e, used = ebrt_term(c, course, basis)
         done, assumed = delivered_term(c, course, fallback_physical=0.0)
-        # 지표가 없는 완료 fraction은 남은 횟수에 더해 같은 선량을 받았다고 본다
-        # (가드가 '이번 값으로 대신'하는 것과 같은 가정).
+        # A completed fraction without the metric is added to the remaining count and assumed to have received the same dose
+        # (the same assumption as the guard 'substituting this fraction's value').
         n = course.n_remaining + len(assumed)
         weight = WEIGHTS.get(c.key, 1.0 if c.type == "target" else 1.5)
         row = {"structure": c.structure, "metric": c.metric, "kind": c.kind,
@@ -59,7 +59,7 @@ def fraction_goals(
         for tag, total, hard in (("aim", c.aim, False), ("limit", c.limit, True)):
             if total is None:
                 continue
-            if hard:                       # limit은 안쪽으로 margin만큼 당긴다
+            if hard:                       # a limit is pulled inward by the margin
                 total = total + margin if c.kind == "min" else total - margin
             remaining = total - e - done
             d = float(physical_per_fraction(remaining, n, c.alpha_beta))

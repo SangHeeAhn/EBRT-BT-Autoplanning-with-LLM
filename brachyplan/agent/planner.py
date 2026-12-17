@@ -1,19 +1,19 @@
-"""Planner — LLM이 다음 최적화 파라미터를 제안한다. + 안전장치.
+"""Planner — the LLM proposes the next optimization parameters. + safety guards.
 
-설계 원칙
+Design principles
 ---------
-LLM은 **dwell time을 직접 만들지 않는다.** 사람이 읽을 수 있는 최적화
-파라미터(가중치, 목표선량, 평활 계수)만 조정하고, 실제 dwell time은
-결정론적 볼록 최적화기가 계산한다. 따라서
-  (a) 물리적 타당성이 코드로 보장되고,
-  (b) 목적함수가 볼록이라 최적화 실패가 없으며,
-  (c) LLM이 왜 그렇게 했는지 텍스트로 감사(audit)할 수 있다.
+The LLM **never produces dwell times directly.** It only adjusts human-readable
+optimization parameters (weights, target doses, smoothing coefficient), and the
+actual dwell times are computed by a deterministic convex optimizer. Therefore
+  (a) physical validity is guaranteed by code,
+  (b) the objective is convex, so the optimization cannot fail, and
+  (c) why the LLM did what it did can be audited as text.
 
-출력 형식
+Output format
 ---------
-구조물 이름을 동적 키로 쓰는 대신 **enum으로 제한된 조정 목록**을 받는다.
-문법 기반 샘플링(structured output)에서 훨씬 안정적이고, 작은 모델도
-잘 따라온다. 알 수 없는 구조물/필드는 애초에 생성될 수 없다.
+Instead of using structure names as dynamic keys, it takes an **enum-restricted list of adjustments**.
+This is far more stable under grammar-based sampling (structured output), and small models
+follow it well too. Unknown structures/fields cannot be generated in the first place.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from .lm_client import LMStudioClient, LMStudioError
 
 FIELDS = ("weight_under", "weight_over", "dose_min", "dose_max")
 
-# 안전 범위 — LLM이 무엇을 내놓든 이 범위로 clip 된다
+# Safe ranges — whatever the LLM outputs is clipped to these ranges
 LIMITS = {
     "weight_under": (0.0, 1.0e6),
     "weight_over": (0.0, 1.0e6),
@@ -122,24 +122,24 @@ SYSTEM_PROMPT = """당신은 자궁경부암 HDR 근접치료 계획을 담당�
 @dataclass
 class Proposal:
     reasoning: str
-    params: dict                      # OptimizationProblem.set_weights() 형식
+    params: dict                      # OptimizationProblem.set_weights() format
     raw: dict = field(default_factory=dict, repr=False)
     clipped: list[str] = field(default_factory=list)
     source: str = "llm"               # "llm" | "heuristic"
-    # --- 계측 -----------------------------------------------------------
-    # 이 제안을 얻는 데 실제로 쓴 시간. LLM을 켜면 파이프라인 전체 시간의
-    # 거의 전부가 여기다 (최적화 자체는 반복당 0.2초 수준). 눈에 보이지
-    # 않으면 "최적화가 느리다"로 오인하게 되므로 반드시 기록한다.
+    # --- Instrumentation ------------------------------------------------
+    # Time actually spent obtaining this proposal. With the LLM enabled this is almost
+    # all of the pipeline's total time (the optimization itself is about 0.2 s per
+    # iteration). If it is not visible it gets mistaken for "the optimization is slow", so always record it.
     elapsed_s: float = 0.0
-    n_calls: int = 0                  # 이 제안에 쓴 LLM 호출 횟수 (재시도 포함)
+    n_calls: int = 0                  # number of LLM calls spent on this proposal (including retries)
 
 
 # ---------------------------------------------------------------------------
 def sanitize(raw: dict, valid_structures: list[str]) -> tuple[dict, list[str]]:
-    """LLM 출력을 set_weights() 형식으로 바꾸고 범위를 강제한다.
+    """Convert the LLM output to the set_weights() format and enforce the ranges.
 
-    structured output을 쓰더라도 모델이 스키마를 벗어날 수 있으므로
-    (특히 작은 양자화 모델), 여기서 다시 한 번 방어한다.
+    Even with structured output the model can stray from the schema
+    (especially small quantized models), so we defend once more here.
     """
     notes: list[str] = []
     structures: dict[str, dict] = {}
@@ -197,17 +197,17 @@ def apply_trust_region(
     current: dict,
     max_factor: float,
 ) -> list[str]:
-    """가중치 변경 폭을 현재값의 [1/f, f] 배로 제한한다 (제자리 수정).
+    """Limit the weight change to [1/f, f] times the current value (in-place modification).
 
-    왜 필요한가 — 실측으로 확인한 문제
+    Why this is needed — a problem confirmed by measurement
     ---------------------------------
-    실제 LLM(qwen3.6-35b) 실행에서, 모든 필수 목표를 충족한 plan(score 99.0)을
-    얻은 직후 "OAR에 여유가 있으니 표적을 더 밀자"며 **OAR 6개의 가중치를
-    동시에 10배 낮췄다.** 판단 방향 자체는 옳았지만 폭이 과해 필수 목표가
-    한꺼번에 깨졌고(69.4), 이후 4회를 회복에 낭비했다 (호출당 152초).
+    In a real LLM run (qwen3.6-35b), right after obtaining a plan that met every mandatory goal (score 99.0),
+    it reasoned "the OARs have margin, so let's push the target harder" and **lowered the weights of 6 OARs
+    by 10x at once.** The direction of the judgment was right, but the step was too large and the mandatory goals
+    all broke at once (69.4), and the next 4 iterations were wasted on recovery (152 s per call).
 
-    그래서 필수 목표를 충족한 상태에서는 코드로 변경 폭을 좁힌다.
-    아직 위반 중이라면 넓게 열어 둔다 (큰 가중치가 실제로 필요하다).
+    So once the mandatory goals are met, the change size is narrowed by code.
+    While still in violation, it is left wide open (large weights are actually needed).
     """
     notes: list[str] = []
     if max_factor <= 0:
@@ -236,11 +236,11 @@ def apply_trust_region(
 
 
 def limit_adjustment_count(params: dict, current: dict, max_items: int) -> list[str]:
-    """조정 항목 수를 제한한다. 변화 폭이 큰 것부터 남긴다 (제자리 수정).
+    """Limit the number of adjustment items. Keep those with the largest change (in-place modification).
 
-    필수 목표를 충족한 상태에서 **여러 OAR을 동시에** 움직이면 한꺼번에
-    깨진다. 실측: 6개 OAR 가중치를 동시에 낮춰 99.0 -> 69.4.
-    한두 개씩 바꿔야 어느 것이 효과가 있었는지도 알 수 있다.
+    Moving **several OARs at once** while the mandatory goals are met breaks them
+    all at once. Measured: lowering 6 OAR weights simultaneously gave 99.0 -> 69.4.
+    Changing one or two at a time also shows which one had the effect.
     """
     notes: list[str] = []
     structs = params.get("structures") or {}
@@ -273,7 +273,7 @@ def limit_adjustment_count(params: dict, current: dict, max_items: int) -> list[
 
 
 def enforce_no_target_dose_max(params: dict, target_names: tuple[str, ...]) -> list[str]:
-    """표적에 dose_max를 거는 제안은 차단한다 (Phase 2에서 실측으로 확인된 함정)."""
+    """Block proposals that put dose_max on a target (a pitfall confirmed by measurement in Phase 2)."""
     notes = []
     for s in list(params.get("structures", {})):
         if s in target_names and "dose_max" in params["structures"][s]:
@@ -322,7 +322,7 @@ def build_user_message(
 
 
 class Planner:
-    """LLM 기반 파라미터 제안기. LM Studio가 없으면 휴리스틱으로 폴백한다."""
+    """LLM-based parameter proposer. Falls back to a heuristic when LM Studio is unavailable."""
 
     def __init__(
         self,
@@ -340,14 +340,14 @@ class Planner:
         self.use_schema = use_schema
         self.failures = 0
         self.consecutive_failures = 0
-        self.max_consecutive_failures = 2   # 이만큼 연속 실패하면 남은 반복은 휴리스틱
+        self.max_consecutive_failures = 2   # after this many consecutive failures the remaining iterations use the heuristic
         self.llm_disabled = False
-        self.schema_disabled = False   # #1773 회피로 스키마를 끈 적이 있는가
+        self.schema_disabled = False   # whether the schema has been turned off to work around #1773
         self.notes: list[str] = []
 
     # ------------------------------------------------------------------
     def _schema_instruction(self) -> str:
-        """스키마를 쓰지 않을 때 프롬프트로 형식을 지시한다."""
+        """Specify the format through the prompt when the schema is not used."""
         return (
             "\n\n---\n**반드시 아래 형식의 JSON 객체 하나만** 출력하십시오. "
             "설명이나 코드펜스 없이 JSON만.\n"
@@ -376,10 +376,10 @@ class Planner:
     # ------------------------------------------------------------------
     def propose(self, max_change_factor: float = 0.0,
                 max_adjustments: int = 0, **kw) -> Proposal:
-        """다음 파라미터를 제안한다.
+        """Propose the next parameters.
 
-        max_change_factor > 0 이면 가중치 변경 폭을 현재값의 그 배수 이내로
-        제한한다 (필수 목표를 이미 충족한 상태에서 쓴다).
+        If max_change_factor > 0, the weight change is limited to within that multiple of
+        the current value (used when the mandatory goals are already met).
         """
         current = kw.get("current_params", {})
         if self.client is None or self.llm_disabled:
@@ -395,13 +395,13 @@ class Planner:
         attempts: list[bool] = []
         if self.use_schema and not self.schema_disabled:
             attempts.append(True)
-        attempts.append(False)      # 스키마 없이 프롬프트로만 (reasoning 모델 회피책)
+        attempts.append(False)      # prompt only, without the schema (workaround for reasoning models)
 
         raw = None
         errors: list[str] = []
         used_schema = None
         from_reasoning = False
-        spent = 0.0          # 재시도까지 포함한 총 소요 [s]
+        spent = 0.0          # total time spent including retries [s]
         n_calls = 0
         for with_schema in attempts:
             t_call = time.perf_counter()
@@ -417,12 +417,12 @@ class Planner:
                 spent += time.perf_counter() - t_call
                 errors.append(f"{'스키마 사용' if with_schema else '스키마 없이'}: {e}")
                 if with_schema:
-                    # structured output이 실패하면 이후 반복에서는 시도하지 않는다
-                    # (LM Studio 이슈 #1773 — reasoning 모델에서 흔함)
+                    # if structured output fails, do not try it in later iterations
+                    # (LM Studio issue #1773 — common with reasoning models)
                     #
-                    # 이 첫 실패는 **호출 한 번을 통째로 버린다.** reasoning
-                    # 모델에서는 호출당 150초대라 그 자체가 2~3분 손해다.
-                    # 다음 실행에서 --no-schema 로 건너뛸 수 있게 안내한다.
+                    # This first failure **throws away an entire call.** With reasoning
+                    # models a call takes around 150 s, so that alone costs 2-3 minutes.
+                    # Tell the user it can be skipped with --no-schema on the next run.
                     self.schema_disabled = True
                     self.notes.append(
                         f"structured output 실패 -> 이후 스키마 없이 진행합니다 "
@@ -435,8 +435,8 @@ class Planner:
             self.failures += 1
             self.consecutive_failures += 1
             if self.consecutive_failures >= self.max_consecutive_failures:
-                # 매 회차 timeout까지 기다리면 12회에 수 시간이 간다. 연속 실패면
-                # 모델이 이 설정으로는 답을 못 내는 것이므로 남은 반복은 휴리스틱.
+                # Waiting for the timeout every iteration would take hours over 12 iterations. Consecutive failures
+                # mean the model cannot answer with this setup, so the remaining iterations use the heuristic.
                 self.llm_disabled = True
                 self.notes.append(
                     f"LLM 연속 {self.consecutive_failures}회 실패 -> 남은 반복은 휴리스틱으로 "
@@ -474,12 +474,12 @@ class Planner:
     # ------------------------------------------------------------------
     def _heuristic(self, score: PlanScore, current_params: dict,
                    metrics: dict | None = None, **_) -> Proposal:  # noqa: D401
-        """LLM 없이도 동작하는 규칙 기반 폴백.
+        """Rule-based fallback that works without an LLM.
 
-        미충족 목표의 가중치를 올린다. 이때 **구조물 부피로 보정**한다 —
-        벌점이 전체 복셀의 평균이라 큰 구조물일수록 D2cm3 초과가 희석되기
-        때문이다 (Bladder 376 cm^3 에서 2 cm^3 는 0.5 %에 불과).
-        필수 목표 위반은 더 크게 움직인다.
+        Raises the weights of unmet goals. The raise is **corrected by structure volume** —
+        because the penalty is the mean over all voxels, so the larger the structure the more a
+        D2cm3 excess is diluted (in a 376 cm^3 Bladder, 2 cm^3 is only 0.5 %).
+        Mandatory-goal violations are moved more strongly.
         """
         cur = current_params.get("structures", {})
         metrics = metrics or {}
@@ -487,9 +487,9 @@ class Planner:
         lines = []
 
         def dilution(name: str) -> float:
-            """D2cm3 목표에서 2 cm^3 가 전체 부피에서 차지하는 비율의 역수."""
+            """Inverse of the fraction of the total volume that 2 cm^3 takes up for a D2cm3 goal."""
             vol = float((metrics.get(name) or {}).get("volume_cm3", 0.0))
-            return max(1.0, vol / 2.0 / 15.0)   # 30 cm^3 를 기준으로 정규화
+            return max(1.0, vol / 2.0 / 15.0)   # normalized to 30 cm^3
 
         misses = [r for r in score.results if not r.ok]
         for r in sorted(misses, key=lambda r: (not r.goal.hard, r.margin_pct))[:4]:
@@ -510,7 +510,7 @@ class Planner:
                                                             LIMITS["weight_under"][1])
                 lines.append(f"{s} 미달 {abs(r.margin_pct):.1f}% -> weight_under x{base:g}")
 
-        if not adj:  # 전부 충족 — 여유가 큰 OAR의 압력을 낮춰 표적을 더 밀어본다
+        if not adj:  # all met — lower the pressure on OARs with large margin to push the target further
             slack = sorted((r for r in score.results if r.ok and r.goal.kind == "max"),
                            key=lambda r: -r.margin_pct)[:2]
             for r in slack:

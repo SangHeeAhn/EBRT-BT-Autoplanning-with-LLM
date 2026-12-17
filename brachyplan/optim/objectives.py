@@ -1,6 +1,6 @@
-"""dwell time 역최적화 목적함수.
+"""Objective function for dwell-time inverse optimization.
 
-수학적 형태
+Mathematical form
 -----------
 dose = A^T t   (A: (n_dwell, n_voxel) [Gy/s],  t: dwell time [s])
 
@@ -10,20 +10,20 @@ dose = A^T t   (A: (n_dwell, n_voxel) [Gy/s],  t: dwell time [s])
          + lam_total  * (sum_k t_k - T_ref)^2
     s.t.  0 <= t_k <= t_max
 
-성질
+Properties
 ----
-* max(0, ·)^2 는 아핀함수의 볼록·미분가능 합성이므로 **J는 볼록이고 C^1**이다.
-  박스 제약도 볼록이므로 전역 최적해가 보장된다 (국소 최소 없음).
-* 따라서 투영 경사법 계열이면 어떤 초기값에서도 같은 해로 수렴한다.
-  Phase 3에서 LLM이 가중치를 바꿔도 "최적화가 실패해서 나쁜 plan"이 나올 일은
-  없고, 오직 가중치 선택의 문제로 환원된다 — 이게 LLM을 파라미터 튜너로만
-  쓰는 설계의 핵심 근거다.
+* max(0, ·)^2 is a convex, differentiable composition of an affine function, so **J is convex and C^1**.
+  The box constraints are also convex, so a global optimum is guaranteed (no local minima).
+* Hence any projected-gradient-type method converges to the same solution from any starting point.
+  Even when the LLM changes the weights in Phase 3, a "bad plan because the optimization failed" cannot
+  occur; everything reduces to the choice of weights — this is the core rationale for the design that
+  uses the LLM only as a parameter tuner.
 
-smoothness 항의 의미
+Meaning of the smoothness term
 --------------------
-IPSA의 알려진 단점은 특정 dwell에 과도하게 긴 시간을 몰아주는 것이다
-(Poder 2016, Yoshio 2018). 인접 dwell time 차이에 2차 벌점을 주면
-임상적으로 더 매끄러운 분포가 나온다.
+A known drawback of IPSA is that it concentrates excessively long times on particular dwells
+(Poder 2016, Yoshio 2018). A quadratic penalty on the difference between adjacent dwell times gives
+a clinically smoother distribution.
 """
 
 from __future__ import annotations
@@ -37,10 +37,10 @@ import numpy as np
 # ---------------------------------------------------------------------------
 @dataclass
 class StructureObjective:
-    """한 구조물에 대한 선량 목표.
+    """Dose objective for one structure.
 
-    dose_min : 이 값보다 낮은 복셀에 벌점 (표적 커버리지)
-    dose_max : 이 값보다 높은 복셀에 벌점 (OAR 보호 / 표적 hot spot 억제)
+    dose_min : penalize voxels below this value (target coverage)
+    dose_max : penalize voxels above this value (OAR sparing / target hot-spot suppression)
     """
 
     name: str
@@ -63,15 +63,15 @@ class StructureObjective:
 
 @dataclass
 class OptimizationProblem:
-    """구조물별 kernel과 목표를 묶은 최적화 문제.
+    """Optimization problem bundling the per-structure kernels and objectives.
 
     kernels[name] : (n_dwell, n_voxel_s) [Gy/s]
     """
 
     kernels: dict[str, np.ndarray]
     objectives: list[StructureObjective]
-    channel_of: np.ndarray                    # (n_dwell,) 채널 번호
-    t_max: float = 60.0                       # dwell당 최대 시간 [s]
+    channel_of: np.ndarray                    # (n_dwell,) channel number
+    t_max: float = 60.0                       # maximum time per dwell [s]
     lam_smooth: float = 0.0
     lam_total: float = 0.0
     total_time_ref: float | None = None       # T_ref [s]
@@ -96,10 +96,10 @@ class OptimizationProblem:
 
     # ------------------------------------------------------------------
     def _smooth_pairs(self) -> list[tuple[int, int]]:
-        """같은 채널 안에서 인접한 dwell 인덱스 쌍.
+        """Pairs of adjacent dwell indices within the same channel.
 
-        dwell은 채널별로 순서대로 저장되어 있다고 가정한다
-        (dicom_loader가 그렇게 만든다).
+        Dwells are assumed to be stored in order, channel by channel
+        (dicom_loader builds them that way).
         """
         pairs: list[tuple[int, int]] = []
         ch = np.asarray(self.channel_of)
@@ -110,7 +110,7 @@ class OptimizationProblem:
 
     # ------------------------------------------------------------------
     def value_and_grad(self, t: np.ndarray) -> tuple[float, np.ndarray]:
-        """J(t) 와 dJ/dt 를 함께 계산."""
+        """Compute J(t) and dJ/dt together."""
         t = np.asarray(t, dtype=float)
         J = 0.0
         grad = np.zeros_like(t)
@@ -152,12 +152,12 @@ class OptimizationProblem:
 
     # ------------------------------------------------------------------
     def set_weights(self, params: dict) -> None:
-        """LLM(Phase 3)이 내놓은 파라미터를 적용한다.
+        """Apply the parameters produced by the LLM (Phase 3).
 
-        형식:
+        Format:
             {"structures": {"HR_CTV": {"dose_min": 5.0, "weight_under": 100}, ...},
              "lam_smooth": 0.01, "lam_total": 0.0}
-        알 수 없는 키는 무시하지 않고 예외를 던진다 (LLM 오출력 조기 발견).
+        Unknown keys are not ignored; an exception is raised (early detection of bad LLM output).
         """
         allowed_struct = {"dose_min", "dose_max", "weight_under", "weight_over"}
         allowed_top = {"structures", "lam_smooth", "lam_total", "total_time_ref"}
@@ -185,10 +185,10 @@ class OptimizationProblem:
                 setattr(self, k, v)
 
     def load_weights(self, full: dict) -> None:
-        """get_weights() 덤프를 **전체 교체**로 되돌린다.
+        """Restore a get_weights() dump as a **full replacement**.
 
-        set_weights()는 병합이라 이전 상태로 되돌릴 수 없다. 에이전트가
-        나쁜 제안으로 plan을 망가뜨렸을 때 최선 상태로 복구하는 데 쓴다.
+        set_weights() merges, so it cannot return to a previous state. Used to recover the best
+        state when the agent has wrecked the plan with a bad proposal.
         """
         for name, vals in (full.get("structures") or {}).items():
             o = self._obj_by_name.get(name)
@@ -225,26 +225,26 @@ def default_objectives(
     target_weight_over: float = 1.0,
     hot_spot_factor: float | None = None,
 ) -> list[StructureObjective]:
-    """기본 목표 세트.
+    """Default objective set.
 
-    표적: dose_min = 처방선량. dose_max는 **기본적으로 걸지 않는다.**
-    OAR : dose_max = oar_limits[name]  (임상 plan 값 또는 기관 프로토콜 값)
+    Targets: dose_min = prescription dose. dose_max is **not set by default.**
+    OAR : dose_max = oar_limits[name]  (clinical plan value or institutional protocol value)
 
-    hot_spot_factor를 걸면 안 되는 이유 (실측으로 확인)
+    Why hot_spot_factor must not be applied (confirmed by measurement)
     ---------------------------------------------------
-    근접치료는 선원이 표적 **안에** 있으므로 고선량 영역을 피할 수 없다.
-    본 케이스 임상 plan의 HR-CTV는 D50 = 8.0 Gy, V150 = 57 %, V200 = 29 %,
-    Dmax = 771 Gy로, 표적의 절반 이상이 처방의 150 %를 넘는다. 이것이 정상이다.
+    In brachytherapy the source is **inside** the target, so high-dose regions are unavoidable.
+    In the clinical plan of this case the HR-CTV has D50 = 8.0 Gy, V150 = 57 %, V200 = 29 %,
+    Dmax = 771 Gy, so more than half of the target exceeds 150 % of the prescription. This is normal.
 
-    외부방사선(EBRT)식으로 dose_max = 처방 x 1.5 를 걸면 최적화기가 dwell time을
-    억눌러 D90이 오히려 나빠진다. 실측: hot_spot 1.5 -> D90 4.87 Gy (임상 5.57),
-    OAR도 전부 악화. hot_spot을 없애면 D90 5.70 Gy, OAR 대부분 개선.
+    Setting dose_max = prescription x 1.5 as in external beam radiotherapy (EBRT) makes the optimizer suppress
+    the dwell times and D90 actually gets worse. Measured: hot_spot 1.5 -> D90 4.87 Gy (clinical 5.57),
+    and all OARs worsen too. Removing hot_spot gives D90 5.70 Gy and improves most OARs.
 
-    hot spot을 굳이 통제하려면 처방의 400~600 % 같은 훨씬 높은 값에
-    약한 가중치로 걸어야 한다 (그래도 D90은 손해를 본다).
+    If hot spots really must be controlled, set a much higher value such as 400-600 % of the prescription
+    with a weak weight (D90 still suffers).
 
-    NOTE: EMBRACE-II의 구체적 D2cm3 수치는 여기에 하드코딩하지 않는다.
-          프로토콜 원문을 확인해 goals JSON에 넣거나, 임상 plan 값을 기준으로 쓴다.
+    NOTE: Specific EMBRACE-II D2cm3 values are not hard-coded here.
+          Check the protocol text and put them in the goals JSON, or use the clinical plan values as the reference.
     """
     objs = [
         StructureObjective(
@@ -272,33 +272,33 @@ def objectives_from_goals(
     secondary_weight_under: float = 50.0,
     oar_weight: float = 1.0,
 ) -> list[StructureObjective]:
-    """평가 목표(goals)에서 최적화 파라미터를 유도한다.
+    """Derive the optimization parameters from the evaluation goals.
 
-    왜 필요한가
+    Why this is needed
     -----------
-    이전에는 목표는 EMBRACE-II 프로토콜에서, 최적화기의 OAR 상한은 **임상
-    plan의 실측 D2cm3**에서 가져왔다. 출처가 섞여 있어서
+    Previously the goals came from the EMBRACE-II protocol while the optimizer's OAR upper bounds came from the
+    **measured D2cm3 of the clinical plan**. Because the sources were mixed,
 
-      * 신환(임상 plan의 dwell time이 아직 의미 없는 경우)에 적용할 수 없고,
-      * "무엇을 기준으로 최적화했는가"를 한 줄로 설명할 수 없다.
+      * it could not be applied to new patients (where the clinical plan's dwell times are not yet meaningful), and
+      * "what the optimization was based on" could not be explained in one line.
 
-    실측: 같은 케이스에서 상한만 임상값 대신 균일시간 plan 값으로 바꾸면
-    HR_CTV D90이 6.81 -> 7.51 Gy로 움직였다. 즉 임상 dwell time이 결과에
-    직접 영향을 준다. 목표에서 유도하면 이 경로가 사라지고, 임상 plan 의존은
-    **기하(dwell 위치) + 선원 + 처방**만 남는다.
+    Measured: in the same case, replacing only the upper bounds with uniform-time plan values instead of the clinical
+    values moved HR_CTV D90 from 6.81 to 7.51 Gy. That is, the clinical dwell times directly affect
+    the result. Deriving from the goals removes this path, and the dependence on the clinical plan
+    is reduced to **geometry (dwell positions) + source + prescription** only.
 
-    규칙
+    Rules
     ----
-    구조물별로 goals를 모아
-      dose_min = max(min류 목표의 limit)   (가장 엄격한 하한 = planning aim)
-      dose_max = min(max류 목표의 limit)   (가장 엄격한 상한 = planning aim)
-    가중치는
-      주표적   -> weight_under = target_weight_under
-      부표적   -> weight_under = secondary_weight_under
-      그 외 표적(예: GTV) -> 0  (에이전트가 올릴 수 있는 '손잡이')
-      상한이 있는 구조물 -> weight_over = oar_weight
+    Collect the goals per structure and set
+      dose_min = max(limit of min-type goals)   (strictest lower bound = planning aim)
+      dose_max = min(limit of max-type goals)   (strictest upper bound = planning aim)
+    The weights are
+      primary target   -> weight_under = target_weight_under
+      secondary target -> weight_under = secondary_weight_under
+      other targets (e.g. GTV) -> 0  (a 'knob' the agent can raise)
+      structures with an upper bound -> weight_over = oar_weight
 
-    표적에 dose_max를 걸지 않는 원칙은 그대로다 (default_objectives 참조).
+    The principle of not setting dose_max on targets is unchanged (see default_objectives).
     """
     by_name: dict[str, dict[str, list[float]]] = {}
     for g in goals:
@@ -321,7 +321,7 @@ def objectives_from_goals(
         if dose_min is None:
             w_under = 0.0
         w_over = oar_weight if dose_max is not None else 0.0
-        # 표적에는 상한을 걸지 않는다 (근접치료 hot spot은 정상)
+        # no upper bound on targets (brachytherapy hot spots are normal)
         if dose_min is not None and dose_max is not None:
             dose_max, w_over = None, 0.0
         objs.append(StructureObjective(name=name, dose_min=dose_min,

@@ -1,8 +1,8 @@
-"""결정론적 도구 함수 — MCP 서버(mcp_server.py)와 스크립트가 함께 쓴다.
+"""Deterministic tool functions — shared by the MCP server (mcp_server.py) and the scripts.
 
-모델이 호출할 수 있는 도구는 **계산과 검증**뿐이다. 계획을 승인하거나 내보내는
-도구는 없다. validate_dwell_times는 모델이 준 지표값을 믿지 않고 dwell time에서
-지표를 직접 다시 계산한다.
+The only tools the model can call are **calculation and validation**. There is no tool that approves or exports
+a plan. validate_dwell_times does not trust metric values supplied by the model; it recomputes
+the metrics directly from the dwell times.
 """
 
 from __future__ import annotations
@@ -28,20 +28,20 @@ def _session(case_dir: str, fraction: int | None, config_path: str | None = None
 
 
 def eqd2_convert(total_dose_gy: float, fractions: int, alpha_beta: float) -> dict:
-    """총선량과 분할수를 EQD2로 바꾼다."""
+    """Convert a total dose and number of fractions to EQD2."""
     return {"eqd2_gy": round(float(eqd2_fractionated(total_dose_gy, fractions, alpha_beta)), 3),
             "dose_per_fraction_gy": round(total_dose_gy / fractions, 4)}
 
 
 def per_fraction_dose(eqd2_budget_gy: float, fractions: int, alpha_beta: float) -> dict:
-    """EQD2 예산을 n회 균등 분할로 채우는 분할당 물리선량."""
+    """Physical dose per fraction that fills an EQD2 budget in n equal fractions."""
     return {"dose_per_fraction_gy":
             round(float(physical_per_fraction(eqd2_budget_gy, fractions, alpha_beta)), 4)}
 
 
 def remaining_budget(case_dir: str, fraction: int | None = None,
                      config_path: str | None = None) -> dict:
-    """이번 fraction에 쓸 수 있는 선량 여유 (제약별 EBRT·완료 BT·fraction당 한계)."""
+    """Dose margin available for this fraction (per constraint: EBRT, completed BT, per-fraction limit)."""
     s = _session(case_dir, fraction, config_path)
     _, rows = fraction_goals(s.cfg, s.course, s.basis, set(s.fraction.ctx.masks))
     return {"course": s.course.describe(), "basis": s.basis,
@@ -51,9 +51,9 @@ def remaining_budget(case_dir: str, fraction: int | None = None,
 
 def validate_dwell_times(case_dir: str, dwell_times_s: list[float] | None = None,
                          fraction: int | None = None, config_path: str | None = None) -> dict:
-    """dwell time에서 지표를 다시 계산해 EMBRACE 제약을 검사한다.
+    """Recompute the metrics from the dwell times and check the EMBRACE constraints.
 
-    dwell_times_s를 생략하면 TPS에서 넘어온 초기 계획을 검사한다.
+    If dwell_times_s is omitted, the initial plan received from the TPS is checked.
     """
     from .agent.orchestrator import check
     s = _session(case_dir, fraction, config_path)
@@ -74,7 +74,7 @@ def validate_dwell_times(case_dir: str, dwell_times_s: list[float] | None = None
 
 
 # ---------------------------------------------------------------------------
-# 계획 조회 도구 (에이전트 루프의 plan_tools와 같은 계산을 MCP로 내놓는다)
+# Plan query tools (expose the same calculations as the agent loop's plan_tools via MCP)
 # ---------------------------------------------------------------------------
 _TOOLBOXES: dict[tuple, object] = {}
 
@@ -105,9 +105,9 @@ def _dwell_times(s: Session, dwell_times_s: list[float] | None):
 
 def plan_key_points(case_dir: str, dwell_times_s: list[float] | None = None,
                     fraction: int | None = None, config_path: str | None = None) -> dict:
-    """계획의 중요 지점: 장기별 고선량 2 cm³와 표적 저선량부가 어디에 있고 어느 채널·dwell이 만드는가.
+    """Key points of the plan: where each organ's high-dose 2 cm³ and the target's low-dose region are, and which channels / dwells produce them.
 
-    dwell_times_s를 생략하면 TPS에서 넘어온 초기 계획을 본다. 미충족 항목의 프로토콜 우선순위도 함께 준다.
+    If dwell_times_s is omitted, the initial plan received from the TPS is used. The protocol priority of the unmet items is given as well.
     """
     from .agent import plan_tools as pt
     s = _session(case_dir, fraction, config_path)
@@ -122,7 +122,7 @@ def plan_key_points(case_dir: str, dwell_times_s: list[float] | None = None,
 
 def plan_tradeoff(case_dir: str, dwell_times_s: list[float] | None = None,
                   fraction: int | None = None, config_path: str | None = None) -> dict:
-    """표적 D90을 균일 배율로 올릴 때 각 장기가 따라 오르는 양과, D90을 limit·aim에 맞췄을 때의 위반."""
+    """How much each organ follows when the target D90 is raised by uniform scaling, and the violations when D90 is set to the limit / aim."""
     from .agent import plan_tools as pt
     s = _session(case_dir, fraction, config_path)
     t, err = _dwell_times(s, dwell_times_s)
@@ -135,10 +135,10 @@ def plan_tradeoff(case_dir: str, dwell_times_s: list[float] | None = None,
 
 def try_weights(case_dir: str, adjustments: list[dict], lam_smooth: float | None = None,
                 fraction: int | None = None, config_path: str | None = None) -> dict:
-    """가중치·목표선량 조정으로 최적화한 결과를 가드로 검사해 돌려준다 (기본 가중치에서 출발).
+    """Optimize with weight / target-dose adjustments, check the result with the guard and return it (starting from the default weights).
 
     adjustments: [{"structure": "Rectum", "field": "weight_over", "value": 20}, ...]
-    field는 weight_under | weight_over | dose_min | dose_max. 결과의 dwell_times_s는 승인된 계획이 아니다.
+    field is weight_under | weight_over | dose_min | dose_max. The dwell_times_s in the result is not an approved plan.
     """
     from brachyplan.agent.planner import sanitize
     from .agent import plan_tools as pt
@@ -158,11 +158,11 @@ def try_weights(case_dir: str, adjustments: list[dict], lam_smooth: float | None
 
 
 def weight_sensitivity(case_dir: str, fraction: int | None = None, config_path: str | None = None) -> dict:
-    """기본 가중치에서 하나씩 4배로 했을 때 가드 표가 어떻게 바뀌는가."""
+    """How the guard table changes when each default weight is multiplied by 4, one at a time."""
     return {"text": _toolbox(case_dir, fraction, config_path).weight_sensitivity()}
 
 
 def protocol_guidance(topic: str = "all", config_path: str | None = None) -> dict:
-    """EMBRACE II 프로토콜의 계획 원칙. topic: all | priorities | constraints | target | vaginal | sigmoid_bowel"""
+    """Planning principles of the EMBRACE II protocol. topic: all | priorities | constraints | target | vaginal | sigmoid_bowel"""
     from .agent.plan_tools import protocol_guidance as guide
     return {"text": guide(load_config(config_path), topic)}

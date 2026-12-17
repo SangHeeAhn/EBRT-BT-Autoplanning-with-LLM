@@ -1,8 +1,8 @@
-"""EBRT 선량 — RTDOSE 로딩, 임의 점에서의 보간, EQD2 변환, 구조물 DVH.
+"""EBRT dose — RTDOSE loading, interpolation at arbitrary points, EQD2 conversion, structure DVH.
 
-여러 phase(예: 골반 45 Gy/25 fx + 림프절 boost 10 Gy/5 fx)를 지원한다.
-phase마다 분할수가 다르므로 EQD2는 phase별로 계산해 더한다.
-SIB는 한 phase 안에서 voxel별 d = D/n 으로 자동 처리된다.
+Supports multiple phases (e.g. pelvis 45 Gy/25 fx + nodal boost 10 Gy/5 fx).
+Each phase has a different number of fractions, so EQD2 is computed per phase and summed.
+SIB is handled automatically within a phase through the per-voxel d = D/n.
 """
 
 from __future__ import annotations
@@ -26,10 +26,10 @@ TARGET_NAMES = ("GTV", "HR_CTV", "IR_CTV")
 # ---------------------------------------------------------------------------
 @dataclass
 class DoseVolume:
-    """축정렬 3D 선량 격자 [Gy]."""
+    """Axis-aligned 3D dose grid [Gy]."""
 
-    array: np.ndarray        # (nz, ny, nx), z 오름차순
-    origin: np.ndarray       # (3,) 첫 복셀 중심 (x, y, z) [mm]
+    array: np.ndarray        # (nz, ny, nx), z ascending
+    origin: np.ndarray       # (3,) centre of the first voxel (x, y, z) [mm]
     spacing: np.ndarray      # (3,) (dx, dy, dz) [mm]
 
     @property
@@ -37,14 +37,14 @@ class DoseVolume:
         return float(self.array.max())
 
     def sample(self, points_mm: np.ndarray) -> np.ndarray:
-        """환자좌표 점들에서 삼선형 보간. 격자 밖은 0."""
+        """Trilinear interpolation at points in patient coordinates. 0 outside the grid."""
         p = np.atleast_2d(np.asarray(points_mm, dtype=float))
         idx = (p - self.origin) / self.spacing
         coords = np.stack([idx[:, 2], idx[:, 1], idx[:, 0]])
         return map_coordinates(self.array, coords, order=1, mode="constant", cval=0.0)
 
     def covers(self, points_mm: np.ndarray) -> float:
-        """점들 중 격자 안에 있는 비율 (0~1). 정합·좌표 오류 탐지용."""
+        """Fraction of the points lying inside the grid (0~1). For detecting registration/coordinate errors."""
         p = np.atleast_2d(np.asarray(points_mm, dtype=float))
         idx = (p - self.origin) / self.spacing
         hi = np.array(self.array.shape[::-1]) - 1
@@ -62,7 +62,7 @@ def load_rtdose(path: str | Path) -> tuple[DoseVolume, pydicom.Dataset]:
     if units != "GY":
         raise ValueError(f"DoseUnits={units} — 절대선량(GY)만 지원합니다: {path}")
     orient = np.asarray(ds.ImageOrientationPatient, dtype=float)
-    row, col = orient[:3], orient[3:]                    # 열 번호 / 행 번호가 커지는 방향
+    row, col = orient[:3], orient[3:]                    # directions in which the column index / row index increase
     sx, sy = float(row[0]), float(col[1])
     if not (np.allclose(np.abs(row), [1, 0, 0], atol=1e-3)
             and np.allclose(np.abs(col), [0, 1, 0], atol=1e-3)):
@@ -74,14 +74,14 @@ def load_rtdose(path: str | Path) -> tuple[DoseVolume, pydicom.Dataset]:
         arr = arr[None]
     offsets = np.asarray(getattr(ds, "GridFrameOffsetVector", [0.0]), dtype=float)
     ipp = np.asarray(ds.ImagePositionPatient, dtype=float)
-    if len(offsets) > 1 and abs(offsets[0]) > 1e-6:      # 절대 위치로 적는 TPS도 있다
+    if len(offsets) > 1 and abs(offsets[0]) > 1e-6:      # some TPSs write absolute positions
         offsets = offsets - offsets[0]
-    z = ipp[2] + offsets                                # 부호 있는 상대 오프셋
+    z = ipp[2] + offsets                                # signed relative offsets
     if len(z) > 1:
         dz = np.diff(z)
         if np.max(np.abs(dz - dz[0])) > 1e-3:
             raise ValueError(f"선량 격자의 z 간격이 불균일합니다: {path}")
-        if dz[0] < 0:                       # z 내림차순 -> 오름차순으로 뒤집는다
+        if dz[0] < 0:                       # z descending -> flip to ascending
             arr, z = arr[::-1], z[::-1]
         dz0 = abs(float(dz[0]))
     else:
@@ -89,7 +89,7 @@ def load_rtdose(path: str | Path) -> tuple[DoseVolume, pydicom.Dataset]:
     px = np.asarray(ds.PixelSpacing, dtype=float)       # [row(y), col(x)]
     dx, dy = float(px[1]), float(px[0])
     x0, y0 = float(ipp[0]), float(ipp[1])
-    # 엎드린 자세(HFP 등)는 행·열이 환자 -x / -y 방향으로 진행한다 -> +x / +y 순서로 뒤집는다
+    # In prone positions (HFP etc.) rows/columns run along patient -x / -y -> flip to +x / +y order
     if sx < 0:
         arr, x0 = arr[:, :, ::-1], x0 - (arr.shape[2] - 1) * dx
     if sy < 0:
@@ -107,7 +107,7 @@ class EbrtPhase:
     fractions: int
     label: str = ""
     prescription_gy: float | None = None
-    technique: str = ""               # VMAT | IMRT | 3D-CRT | ""(모름)
+    technique: str = ""               # VMAT | IMRT | 3D-CRT | "" (unknown)
     position: str = ""                # HFS | HFP | FFS | FFP ...
     n_beams: int = 0
 
@@ -120,14 +120,14 @@ class EbrtPlan:
         return sum(ph.dose.sample(points_mm) for ph in self.phases)
 
     def eqd2_at(self, points_mm, alpha_beta: float) -> np.ndarray:
-        """점들의 EBRT EQD2 [Gy]. 물리선량을 먼저 보간한 뒤 EQD2로 바꾼다."""
+        """EBRT EQD2 [Gy] at the points. Physical dose is interpolated first, then converted to EQD2."""
         out = np.zeros(len(np.atleast_2d(points_mm)))
         for ph in self.phases:
             out += eqd2_fractionated(ph.dose.sample(points_mm), ph.fractions, alpha_beta)
         return out
 
     def eqd2_volume(self, alpha_beta: float) -> DoseVolume:
-        """EQD2로 먼저 바꾼 격자 (warp_order = eqd2_then_warp 용). 첫 phase 격자 기준."""
+        """Grid converted to EQD2 first (for warp_order = eqd2_then_warp). Based on the grid of the first phase."""
         ref = self.phases[0].dose
         nz, ny, nx = ref.array.shape
         x = ref.origin[0] + np.arange(nx) * ref.spacing[0]
@@ -154,17 +154,17 @@ class EbrtPlan:
 
 
 def is_prone(position: str) -> bool:
-    """PatientPosition 문자열이 엎드린 자세인가 (HFP, FFP)."""
+    """Whether the PatientPosition string is a prone position (HFP, FFP)."""
     return any(p.strip().upper().endswith("P") and len(p.strip()) == 3
                for p in str(position).split("/"))
 
 
 def plan_technique(rp: pydicom.Dataset) -> tuple[str, str, int]:
-    """외부조사 RTPLAN에서 (기법, 자세, 치료 빔 수)를 읽는다.
+    """Read (technique, position, number of treatment beams) from an external-beam RTPLAN.
 
-    회전하며 조사하는 빔이 있으면 VMAT, 고정 갠트리에서 조사 중 MLC가 움직이거나(DYNAMIC)
-    segment가 많으면 IMRT, 그 외(고정 조사야, segment 4개 이하의 field-in-field 포함)는
-    3D-CRT로 본다. setup 빔은 세지 않는다.
+    If any beam delivers while rotating it is VMAT; if the MLC moves during delivery at a fixed gantry (DYNAMIC) or
+    there are many segments it is IMRT; everything else (static fields, including field-in-field with 4 segments or fewer)
+    is treated as 3D-CRT. Setup beams are not counted.
     """
     arc = modulated = False
     n = 0
@@ -177,7 +177,7 @@ def plan_technique(rp: pydicom.Dataset) -> tuple[str, str, int]:
         if rot - {"NONE"}:
             arc = True
         elif str(getattr(b, "BeamType", "STATIC")).upper() == "DYNAMIC" or len(cps) > 8:
-            # STATIC 빔의 control point 몇 쌍은 field-in-field(3D-CRT) segment다
+            # a few control-point pairs in a STATIC beam are field-in-field (3D-CRT) segments
             modulated = True
     tech = "" if n == 0 else "VMAT" if arc else "IMRT" if modulated else "3D-CRT"
     pos = sorted({str(ps.PatientPosition).upper() for ps in rp.get("PatientSetupSequence", [])
@@ -198,11 +198,11 @@ def _plan_fractions(rp: pydicom.Dataset) -> tuple[int | None, float | None]:
 
 
 def load_ebrt(files: dict[str, list[str]], fractions_override: int | None = None) -> EbrtPlan:
-    """modality별 파일 목록에서 EBRT 선량을 읽는다.
+    """Read the EBRT dose from the per-modality file lists.
 
-    * RTDOSE가 참조하는 RTPLAN에서 분할수를 읽는다. 없으면 fractions_override.
-    * 한 RTPLAN에 BEAM 단위 RTDOSE가 여러 개면 합친다. PLAN 합산본이 있으면 그것만 쓴다.
-    * RTPLAN이 여러 개면 각각을 독립 phase로 본다 (순차 boost).
+    * The number of fractions is read from the RTPLAN referenced by the RTDOSE. If absent, fractions_override.
+    * If one RTPLAN has several BEAM-level RTDOSEs they are summed. If a PLAN sum exists, only that is used.
+    * If there are several RTPLANs, each is treated as an independent phase (sequential boost).
     """
     plans: dict[str, tuple] = {}
     ct_pos = ""
@@ -213,7 +213,7 @@ def load_ebrt(files: dict[str, list[str]], fractions_override: int | None = None
     for p in files.get("RTPLAN", []):
         rp = pydicom.dcmread(p, stop_before_pixels=True)
         if "BeamSequence" not in rp and "IonBeamSequence" not in rp:
-            continue                                  # brachy plan 등은 제외
+            continue                                  # exclude brachy plans etc.
         n, rx = _plan_fractions(rp)
         plans[str(rp.SOPInstanceUID)] = (n, rx, str(getattr(rp, "RTPlanLabel", "")),
                                          *plan_technique(rp))
@@ -238,7 +238,7 @@ def load_ebrt(files: dict[str, list[str]], fractions_override: int | None = None
         plan_like = [v for v, t in items if t in ("PLAN", "MULTI_PLAN", "FRACTION")]
         if plan_like:
             vol = plan_like[0]
-        else:                                          # BEAM 단위 -> 합산
+        else:                                          # BEAM level -> sum
             vol = items[0][0]
             for other, _ in items[1:]:
                 if other.array.shape != vol.array.shape or not np.allclose(other.origin, vol.origin):
@@ -263,10 +263,10 @@ def ebrt_structure_metrics(
     spacing_mm: float = 2.5,
     roi_names: list[str] | None = None,
 ) -> dict[str, dict[str, float]]:
-    """EBRT CT의 구조물에서 **EQD2 기준** DVH 지표를 계산한다 (DIR 없음).
+    """Compute **EQD2-based** DVH metrics from the structures on the EBRT CT (no DIR).
 
-    'patient_dvh' 합산 방식의 EBRT 항이다. 반환값의 지표 이름은 BT 쪽과 같고
-    (D90_Gy, D98_Gy, D2cm3_Gy), 단위는 EQD2 [Gy]다.
+    This is the EBRT term of the 'patient_dvh' summation method. The returned metric names are the same as on the BT side
+    (D90_Gy, D98_Gy, D2cm3_Gy), and the unit is EQD2 [Gy].
     """
     frame = contour_frame(rtstruct_path, roi_names)
     rs = pydicom.dcmread(rtstruct_path)

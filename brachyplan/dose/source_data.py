@@ -1,7 +1,7 @@
-"""선원 TG-43 데이터셋 로딩 및 보간.
+"""Loading and interpolation of source TG-43 datasets.
 
-데이터 출처와 한계는 JSON의 `provenance` 필드에 기록되어 있다.
-새 선원을 추가하려면 같은 스키마의 JSON을 `brachyplan/data/`에 넣으면 된다.
+Data sources and limitations are recorded in the `provenance` field of the JSON.
+To add a new source, put a JSON with the same schema in `brachyplan/data/`.
 """
 
 from __future__ import annotations
@@ -73,10 +73,10 @@ class SourceData:
 
     # ------------------------------------------------------------------
     def g_L(self, r_cm: np.ndarray | float) -> np.ndarray:
-        """방사상 선량함수 g_L(r).
+        """Radial dose function g_L(r).
 
-        피팅 범위(0.2~20 cm) 밖에서는 TG-43U1 권고에 따라 경계값으로
-        고정(clamp)한다. 외삽 다항식은 발산하므로 사용하지 않는다.
+        Outside the fit range (0.2-20 cm) it is clamped to the boundary value, following the
+        TG-43U1 recommendation. The extrapolated polynomial diverges, so it is not used.
         """
         scalar = np.isscalar(r_cm) or np.ndim(r_cm) == 0
         r = np.clip(np.asarray(r_cm, dtype=float), self._g_rmin, self._g_rmax)
@@ -93,10 +93,10 @@ class SourceData:
         return float(out) if scalar else out
 
     def F(self, r_cm: np.ndarray | float, theta_deg: np.ndarray | float) -> np.ndarray:
-        """비등방성 함수 F(r, theta). (r, theta) 양방향 선형보간.
+        """Anisotropy function F(r, theta). Bilinear interpolation in (r, theta).
 
-        표 범위 밖은 가장 가까운 경계값으로 고정한다 (TG-43U1 §4.2 권고와 동일한
-        보수적 처리). theta는 0~180도로 접어 넣는다.
+        Outside the table range it is clamped to the nearest boundary value (the same conservative
+        handling as recommended in TG-43U1 §4.2). theta is folded into 0-180 degrees.
         """
         scalar = (np.isscalar(r_cm) or np.ndim(r_cm) == 0) and (
             np.isscalar(theta_deg) or np.ndim(theta_deg) == 0
@@ -108,7 +108,7 @@ class SourceData:
         r_c = np.clip(r, self._f_r[0], self._f_r[-1])
         t_c = np.clip(th, self._f_theta[0], self._f_theta[-1])
 
-        # 인덱스와 가중치
+        # indices and weights
         ir = np.clip(np.searchsorted(self._f_r, r_c, "right") - 1, 0, len(self._f_r) - 2)
         it = np.clip(np.searchsorted(self._f_theta, t_c, "right") - 1, 0, len(self._f_theta) - 2)
 

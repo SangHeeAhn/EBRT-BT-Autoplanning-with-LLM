@@ -1,12 +1,12 @@
-"""DVH 지표 합산 — 결정 경로 (EMBRACE 표준).
+"""DVH-metric summation — decision path (EMBRACE standard).
 
-    예측 총 EQD2 = EBRT 항 + 완료한 BT fraction EQD2 합 + 현재안 EQD2 x 남은 횟수
+    predicted total EQD2 = EBRT term + sum of completed BT fraction EQD2 + current plan EQD2 x remaining fractions
 
-EBRT 항의 기준(basis) 두 가지
-  prescription : 처방선량 균일 가정. EMBRACE 제약이 전제한 표준 방식.
-  patient_dvh  : 환자별 EBRT 계획에서 읽은 구조물 DVH 지표 (DIR 없음).
-                 boost·SIB 환자에서 균일 가정이 OAR을 과소평가하는 것을 보정한다.
-voxel 누적(DIR)은 voxel.py의 보조 경로이며 여기서 다루지 않는다.
+Two bases for the EBRT term
+  prescription : assumes a uniform prescription dose. The standard approach presumed by the EMBRACE constraints.
+  patient_dvh  : structure DVH metrics read from the patient's own EBRT plan (no DIR).
+                 Corrects the underestimation of OARs by the uniform assumption in boost / SIB patients.
+Voxel accumulation (DIR) is the auxiliary path in voxel.py and is not handled here.
 """
 
 from __future__ import annotations
@@ -23,15 +23,15 @@ BASES = ("prescription", "patient_dvh")
 @dataclass
 class Projection:
     constraint: Constraint
-    ebrt: float                    # EBRT 항 EQD2 [Gy]
-    ebrt_basis: str                # 실제로 쓴 기준
-    delivered: float               # 완료 fraction EQD2 합 [Gy]
+    ebrt: float                    # EBRT term EQD2 [Gy]
+    ebrt_basis: str                # basis actually used
+    delivered: float               # sum of completed-fraction EQD2 [Gy]
     n_delivered: int
-    current_physical: float        # 이번 fraction 지표 물리선량 [Gy]
-    current_eqd2: float            # 이번 fraction 단독 EQD2 [Gy]
-    n_remaining: int               # 이번 fraction 포함
-    total: float                   # 예측 총 EQD2 [Gy]
-    assumed_fractions: list[int] = field(default_factory=list)   # 지표가 없어 현재값으로 대신한 fraction
+    current_physical: float        # physical dose of this fraction's metric [Gy]
+    current_eqd2: float            # EQD2 of this fraction alone [Gy]
+    n_remaining: int               # including this fraction
+    total: float                   # predicted total EQD2 [Gy]
+    assumed_fractions: list[int] = field(default_factory=list)   # fractions whose metric was missing and replaced by the current value
 
     def to_json(self) -> dict:
         return {
@@ -40,7 +40,7 @@ class Projection:
             "delivered_eqd2": round(self.delivered, 3), "n_delivered": self.n_delivered,
             "current_fraction_physical_gy": round(self.current_physical, 3),
             "current_fraction_eqd2": round(self.current_eqd2, 3),
-            "alpha_beta": float(self.constraint.alpha_beta),      # 이 지표의 EQD2 변환에 쓴 α/β [Gy]
+            "alpha_beta": float(self.constraint.alpha_beta),      # α/β used for the EQD2 conversion of this metric [Gy]
             "n_remaining": self.n_remaining, "total_eqd2": round(self.total, 3),
             "assumed_fractions": self.assumed_fractions,
         }
@@ -52,7 +52,7 @@ def prescription_eqd2(course: Course, alpha_beta: float) -> float:
 
 
 def ebrt_term(c: Constraint, course: Course, basis: str) -> tuple[float, str]:
-    """제약 하나에 대한 EBRT 항. patient_dvh 값이 없으면 처방 균일 가정으로 내려간다."""
+    """EBRT term for one constraint. Falls back to the uniform-prescription assumption when there is no patient_dvh value."""
     if basis not in BASES:
         raise ValueError(f"basis는 {BASES} 중 하나: {basis}")
     if basis == "patient_dvh":
@@ -64,7 +64,7 @@ def ebrt_term(c: Constraint, course: Course, basis: str) -> tuple[float, str]:
 
 def delivered_term(c: Constraint, course: Course,
                    fallback_physical: float | None = None) -> tuple[float, list[int]]:
-    """완료 fraction의 EQD2 합. 지표가 없는 fraction은 fallback 값으로 대신하고 번호를 돌려준다."""
+    """Sum of EQD2 of the completed fractions. Fractions without a metric are replaced by the fallback value and their numbers are returned."""
     total, assumed = 0.0, []
     for rec in course.delivered:
         v = (rec.metrics.get(c.structure) or {}).get(c.metric)
@@ -76,7 +76,7 @@ def delivered_term(c: Constraint, course: Course,
 
 
 def project(c: Constraint, course: Course, current_metrics: dict, basis: str) -> Projection | None:
-    """현재안이 남은 fraction에 반복된다고 보고 총 EQD2를 예측한다. 지표가 없으면 None."""
+    """Predict the total EQD2 assuming the current plan is repeated for the remaining fractions. None if the metric is missing."""
     cur = (current_metrics.get(c.structure) or {}).get(c.metric)
     if cur is None or cur != cur:
         return None
@@ -102,7 +102,7 @@ def project_all(cfg: Config, course: Course, current_metrics: dict,
 
 
 def compare_bases(cfg: Config, course: Course, current_metrics: dict) -> list[dict]:
-    """두 합산 기준을 나란히 놓은 표 (연구 질문 1의 DIR 없는 부분)."""
+    """Table placing the two summation bases side by side (the DIR-free part of research question 1)."""
     rows = []
     for c in cfg.constraints:
         a = project(c, course, current_metrics, "prescription")

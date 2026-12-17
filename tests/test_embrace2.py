@@ -1,7 +1,7 @@
-"""EMBRACE-II 목표 변환 테스트 — EQD2 수식과 프로토콜 값 매핑.
+"""EMBRACE-II goal conversion tests — EQD2 formula and protocol value mapping.
 
-EMBRACE-II의 모든 수치는 **EBRT + 근접치료 누적 EQD2**다. 이를 근접치료
-fraction당 물리선량으로 환산하는 것이 여기서 검증할 핵심이다.
+Every number in EMBRACE-II is **cumulative EQD2 of EBRT + brachytherapy**. Converting it to
+physical dose per brachytherapy fraction is the core of what is verified here.
 """
 
 from __future__ import annotations
@@ -21,19 +21,19 @@ from brachyplan.agent.embrace2 import (  # noqa: E402
 
 class TestEQD2(unittest.TestCase):
     def test_two_gy_fractions_are_identity(self):
-        """2 Gy/fx 는 정의상 EQD2 = 물리선량."""
+        """2 Gy/fx gives EQD2 = physical dose by definition."""
         for ab in (3.0, 10.0):
             self.assertAlmostEqual(eqd2(60.0, 2.0, ab), 60.0, places=9)
 
     def test_hypofractionation_increases_eqd2_for_low_ab(self):
-        """분할선량이 크면 a/b가 낮은 조직에서 EQD2가 더 커진다."""
+        """A larger dose per fraction gives a higher EQD2 in tissue with low a/b."""
         hi = eqd2(30.0, 6.0, AB_OAR)
         lo = eqd2(30.0, 6.0, AB_TUMOR)
         self.assertGreater(hi, 30.0)
         self.assertGreater(hi, lo)
 
     def test_ebrt_45_in_25fx(self):
-        """EMBRACE-II 규정 EBRT (§4.1.6: 45 Gy / 25 fx = 1.8 Gy/fx)."""
+        """EBRT as specified by EMBRACE-II (§4.1.6: 45 Gy / 25 fx = 1.8 Gy/fx)."""
         self.assertAlmostEqual(ebrt_eqd2(45.0, 25, AB_OAR), 43.2, places=6)
         self.assertAlmostEqual(ebrt_eqd2(45.0, 25, AB_TUMOR), 44.25, places=6)
 
@@ -43,14 +43,14 @@ class TestEQD2(unittest.TestCase):
 
 class TestLimitConversion(unittest.TestCase):
     def test_roundtrip(self):
-        """한계 -> fraction당 -> 다시 누적 EQD2 = 원래 한계."""
+        """Limit -> per fraction -> back to cumulative EQD2 = original limit."""
         for limit, ab in ((80.0, AB_OAR), (65.0, AB_OAR), (85.0, AB_TUMOR)):
             d = bt_limit_per_fraction(limit, 6, ab)
             back = cumulative_eqd2_from_bt(d, 6, ab)
             self.assertAlmostEqual(back, limit, places=6)
 
     def test_known_values(self):
-        """손계산 대조 (EBRT 45/25, BT 6 fx)."""
+        """Check against a hand calculation (EBRT 45/25, BT 6 fx)."""
         self.assertAlmostEqual(bt_limit_per_fraction(80.0, 6, AB_OAR), 4.237, places=3)
         self.assertAlmostEqual(bt_limit_per_fraction(65.0, 6, AB_OAR), 3.018, places=3)
         self.assertAlmostEqual(bt_limit_per_fraction(70.0, 6, AB_OAR), 3.458, places=3)
@@ -94,8 +94,8 @@ class TestGoals(unittest.TestCase):
     def test_aim_is_soft_and_limit_is_hard(self):
         """Table 4: planning aim = soft constraint, limit = hard constraint.
 
-        aim 을 hard 로 걸면 임상적으로 수용 가능한 plan도 '필수 위반'이 되어
-        에이전트가 달성 불가능한 문제를 풀게 된다 (Phase 3 Bowel 사례).
+        If an aim is made hard, even a clinically acceptable plan becomes a 'mandatory violation' and
+        the agent ends up solving an unachievable problem (Phase 3 Bowel case).
         """
         goals = goals_from_embrace2(6, self.ALL)[0]
         for g in goals:
@@ -107,7 +107,7 @@ class TestGoals(unittest.TestCase):
                 self.fail(f"aim/limit 표시가 없는 목표: {g.label}")
 
     def test_every_hard_goal_is_looser_than_its_aim(self):
-        """hard(limit) 목표는 정의상 aim보다 느슨해야 한다."""
+        """A hard (limit) goal must by definition be looser than the aim."""
         by: dict[tuple[str, str], dict[bool, float]] = {}
         for g in goals_from_embrace2(6, self.ALL)[0]:
             by.setdefault((g.structure, g.metric), {})[g.hard] = g.limit
@@ -117,20 +117,20 @@ class TestGoals(unittest.TestCase):
             aim, lim = pair[False], pair[True]
             kind = "min" if key[1] != "D2cm3_Gy" else "max"
             if kind == "min":
-                self.assertLess(lim, aim, key)     # 표적: 더 낮은 선량이 느슨
+                self.assertLess(lim, aim, key)     # target: a lower dose is looser
             else:
-                self.assertGreater(lim, aim, key)  # OAR: 더 높은 선량이 느슨
+                self.assertGreater(lim, aim, key)  # OAR: a higher dose is looser
 
     def test_bowel_aim_not_hard(self):
-        """회귀 테스트 — bowel 70 Gy는 aim이므로 필수가 아니다.
+        """Regression test — bowel 70 Gy is an aim, so it is not mandatory.
 
-        임상 승인 plan조차 70 Gy를 넘는 경우가 있다 (실측 70.2 Gy).
+        Even a clinically approved plan can exceed 70 Gy (measured 70.2 Gy).
         """
         goals = [g for g in goals_from_embrace2(6, self.ALL)[0]
                  if g.structure == "Bowel"]
         hard = [g for g in goals if g.hard]
         self.assertEqual(len(hard), 1)
-        # hard 목표는 75 Gy 환산값이어야 한다
+        # the hard goal must be the value converted from 75 Gy
         self.assertAlmostEqual(hard[0].limit,
                                round(bt_limit_per_fraction(75.0, 6, AB_OAR), 4),
                                places=4)
@@ -147,9 +147,9 @@ class TestGoals(unittest.TestCase):
         self.assertIn("45", txt)
 
     def test_constraint_table_matches_protocol_quotes(self):
-        """Pötter et al. CTRO 2018 Table 4 의 aim/limit 값 그대로.
+        """The aim/limit values of Pötter et al. CTRO 2018 Table 4, as is.
 
-        (aim, limit) — limit 이 없는 항목은 None.
+        (aim, limit) — None for items without a limit.
         """
         expect = {
             ("HR_CTV", "D90_Gy"): (90.0, 85.0),
@@ -166,7 +166,7 @@ class TestGoals(unittest.TestCase):
         for key, (aim, lim) in expect.items():
             self.assertEqual(by[key].aim_eqd2_gy, aim, key)
             self.assertEqual(by[key].limit_eqd2_gy, lim, key)
-            self.assertEqual(by[key].eqd2_gy, aim, key)   # 하위호환 별칭
+            self.assertEqual(by[key].eqd2_gy, aim, key)   # backward-compatible alias
 
     def test_alpha_beta_assignment(self):
         for c in CONSTRAINTS:
@@ -176,7 +176,7 @@ class TestGoals(unittest.TestCase):
 
 class TestReport(unittest.TestCase):
     def test_report_flags_violation(self):
-        """임상 plan의 Bladder 4.33 Gy/fx 는 누적 81.3 Gy로 80 Gy 초과."""
+        """Bladder 4.33 Gy/fx of the clinical plan gives a cumulative 81.3 Gy, exceeding 80 Gy."""
         txt = eqd2_report({"Bladder": {"D2cm3_Gy": 4.33}}, 6)
         self.assertIn("MISS", txt)
         self.assertIn("81.3", txt)
@@ -187,7 +187,7 @@ class TestReport(unittest.TestCase):
         self.assertNotIn("MISS", txt)
 
     def test_report_skips_missing_metrics(self):
-        self.assertEqual(len(eqd2_report({}, 6).splitlines()), 2)   # 헤더만
+        self.assertEqual(len(eqd2_report({}, 6).splitlines()), 2)   # header only
 
 
 if __name__ == "__main__":

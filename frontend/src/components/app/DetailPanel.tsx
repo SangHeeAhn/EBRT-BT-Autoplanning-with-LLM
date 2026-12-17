@@ -25,14 +25,14 @@ const TOOL_NAME: Record<string, string> = {
 const th = "sticky top-0 bg-muted px-2 py-1.5 text-right font-medium text-muted-foreground first:text-left"
 const td = "px-2 py-1.5 text-right whitespace-nowrap tabular-nums first:text-left"
 
-/** 접힌 카드의 펼침 상태. 케이스를 바꿔도 유지된다. */
+/** Expanded state of folded cards. Kept even when the case is switched. */
 const OPEN = new Map<string, boolean>()
 const OPEN_ALL = new URLSearchParams(location.search).get("open") === "1"
 function useFold(key?: string): [boolean, () => void] {
   const [o, setO] = useState(() => !key || OPEN_ALL || !!OPEN.get(key))
   return [o, () => { if (key) OPEN.set(key, !o); setO(!o) }]
 }
-/** fold를 주면 "처리 기록"처럼 제목 줄만 보이고, 누르면 그 자리에서 펼쳐진다. 내용은 접혀 있어도 유지된다(입력값 보존). */
+/** With fold, only the title row is shown, like "Processing log", and clicking it expands in place. The content is kept even while folded (input values preserved). */
 function Block({ title, right, children, className, fold }: { title: ReactNode; right?: ReactNode; children: ReactNode; className?: string; fold?: string }) {
   const [o, toggle] = useFold(fold)
   if (!fold) return <section className={cn("panel mb-3 px-5 py-5", className)}>
@@ -61,19 +61,19 @@ function KV({ rows }: { rows: [string, ReactNode][] }) {
   </dl>
 }
 
-/** EMBRACE II 표와 같은 배치: 표적(EQD2 α/β 10)과 OAR(EQD2 α/β 3)을 나누고, 지표를 열로, aim·limit 아래에 계획별 값을 놓는다 */
+/** Same layout as the EMBRACE II table: targets (EQD2 α/β 10) and OARs (EQD2 α/β 3) are separated, metrics are the columns, and per-plan values go under aim and limit */
 function GuardTable({ cols }: { cols: { title: string; guard: any }[] }) {
   const base = cols.find((c) => c.guard)?.guard
   if (!base) return null
   const SHORT: Record<string, string> = { D90_Gy: "D90", D98_Gy: "D98", D2cm3_Gy: "D2cm³", point_Gy: "" }
   const NAME: Record<string, string> = { HR_CTV: "CTV-HR", IR_CTV: "CTV-IR", GTV: "GTV-res", PointA: "Point A", RV_point: "Recto-vaginal point" }
   const cellB = "border px-1.5 py-1.5 text-center tabular-nums"
-  // 이 지표에 실제로 쓴 α/β. 결과에 적혀 있으면 그 값, 예전 결과면 회당 물리선량과 그 EQD2에서 거꾸로 구한다.
+  // The α/β actually used for this metric. If it is recorded in the result, that value; for older results, back-calculated from the physical dose per fraction and its EQD2.
   const abOf = (r: any): number => {
     if (r.alpha_beta != null) return r.alpha_beta
     const d = r.current_fraction_physical_gy, e = r.current_fraction_eqd2
     const std = r.kind === "min" ? 10 : 3
-    // 저장값이 반올림돼 있어 거꾸로 구한 값은 조금 흔들린다. 표준값(표적 10, 장기 3)과 15 % 안이면 표준값으로 본다.
+    // Stored values are rounded, so the back-calculated value wobbles a little. If it is within 15 % of the standard value (targets 10, organs 3), treat it as the standard value.
     if (d > 0 && e > 0 && Math.abs(e - d) > 0.05) { const ab = (d * d - 2 * e) / (e - d); if (ab > 0.5 && ab < 30 && Math.abs(ab - std) > 0.15 * std) return Math.round(ab * 10) / 10 }
     return std
   }
@@ -117,7 +117,7 @@ function ConfirmBlock({ d, busy }: { d: any; busy: boolean }) {
   const tSel: number[] = choice === "proposed" && hasProposed ? d.plan.proposed.dwell_times_s : choice === "edited" && S.edited ? S.edited : t0
   const saf = choice === "proposed" ? d.safety?.proposed : choice === "edited" ? S.editedGuard?.safety : null
   const flagged = (s: any) => new Set<number>((s?.items || []).filter((i: any) => i.level !== "ok").flatMap((i: any) => i.positions || []))
-  const tot = (t: number[]) => t.reduce((a, b) => a + (t === t0 ? b : Math.round(b * 10) / 10), 0)   // 저장값(0.1 s 반올림) 기준
+  const tot = (t: number[]) => t.reduce((a, b) => a + (t === t0 ? b : Math.round(b * 10) / 10), 0)   // based on the stored values (rounded to 0.1 s)
   const dlt = tSel.map((v, i) => Math.round(v * 10) / 10 - t0[i]), nChanged = dlt.filter((v) => Math.abs(v) >= 0.05).length
   useEffect(() => { setReviewed(false); setNeedReason(false); setMsg("") }, [choice, S.editedRev, S.editSeq, S.editedGuard])
   const openSheet = () => setSheet({ title: "Dwell time 수동 입력·대조표", caseId: d.case, fx: d.fraction, label: `${LABEL[choice]} (확정 전)`, positions: d.safety?.positions || [], t0, t1: tSel, sk, flagged: flagged(saf) })
@@ -284,7 +284,7 @@ export function DetailPanel() {
     <WarningBox groups={[
       ["계획 검증", (gp || gi)?.warnings || []],
       ["데이터 · 정합", o?.notes || []],
-      ["LLM 처리", (P?.notes || []).filter((x: string) => !(o?.notes || []).includes(x))],   // 데이터·정합 주의와 겹치는 줄은 한 번만
+      ["LLM 처리", (P?.notes || []).filter((x: string) => !(o?.notes || []).includes(x))],   // lines that duplicate the data/registration cautions appear only once
     ]} />
 
     {t0 && o && (d.safety?.proposed || S.editedGuard?.safety) && <Block fold="safety" title="Dwell time 변경 안전 점검"
@@ -323,7 +323,7 @@ export function DetailPanel() {
   </div>
 }
 
-/** 채널별 dwell time 비중과 TRAK. 프로토콜 Table 10.2의 질 쪽 선원 비중(30~40% 이하)을 보는 데 쓴다. */
+/** Dwell time share per channel and TRAK. Used to check the vaginal-side source share (30~40% or less) of protocol Table 10.2. */
 function ChannelShare({ channelOf, t0, t1, sk }: { channelOf: number[]; t0: number[]; t1?: number[] | null; sk: number }) {
   const share = (t: number[]) => { const by = new Map<number, number>(); t.forEach((v, i) => by.set(channelOf[i], (by.get(channelOf[i]) || 0) + v)); const tot = t.reduce((a, b) => a + b, 0) || 1
     return { tot, text: [...by.entries()].sort((a, b) => a[0] - b[0]).map(([c, v]) => `${c}번 ${Math.round(100 * v / tot)}%`).join(", ") } }
@@ -335,7 +335,7 @@ function ChannelShare({ channelOf, t0, t1, sk }: { channelOf: number[]; t0: numb
 const METRIC = (r: any) => `${r.structure} ${String(r.metric).replace("_Gy", "").replace("cm3", "cm³")}`
 const STATUS: Record<string, string> = { ok: "충족", warn_aim: "aim 미충족", reject_limit: "limit 위반" }
 
-/** 조정으로 무엇이 왜 바뀌었는지. 표의 수치로 만든 요약(항상 한글) + 모델의 마지막 설명. */
+/** What changed through the adjustment and why. A summary built from the table figures (always in Korean) + the model's last explanation. */
 function ChangeSummary({ gi, gp, reasoning }: { gi: any; gp: any; reasoning: string[] }) {
   const before = new Map<string, any>((gi?.rows || []).map((r: any) => [`${r.structure}.${r.metric}`, r]))
   const changes = (gp?.rows || []).map((r: any) => ({ r, b: before.get(`${r.structure}.${r.metric}`) }))
@@ -364,7 +364,7 @@ function ChangeSummary({ gi, gp, reasoning }: { gi: any; gp: any; reasoning: str
   </div>
 }
 
-/** 경고만 모은 상자. limit 위반(붉은 글씨)은 검증 표 아래에 그대로 둔다. */
+/** Box that collects warnings only. limit violations (red text) stay below the validation table as they are. */
 function WarningBox({ groups }: { groups: [string, string[]][] }) {
   const g = groups.filter(([, list]) => list.length), n = g.reduce((a, [, list]) => a + list.length, 0)
   const [o, toggle] = useFold("warn")
@@ -380,7 +380,7 @@ function WarningBox({ groups }: { groups: [string, string[]][] }) {
   </section>
 }
 
-/** DVH 전체 화면. "DVH" 버튼을 눌렀을 때만 뜬다 (기본은 보이지 않는다). */
+/** Full-screen DVH. Appears only when the "DVH" button is pressed (not shown by default). */
 function DvhSheet({ d, onClose }: { d: any; onClose: () => void }) {
   const P = d.plan, o = d.overview, has = !!P?.proposed
   const [show, setShow] = useState<"initial" | "proposed" | "both">(has ? "proposed" : "initial")
@@ -411,7 +411,7 @@ function DvhSheet({ d, onClose }: { d: any; onClose: () => void }) {
   </div>
 }
 
-/** vlm 방식에서 모델에 실제로 보낸 그림을 호출 순서대로 넘겨 본다 (호출마다 선량 지도 1장 + DVH 1장) */
+/** In vlm mode, page through the images actually sent to the model in call order (1 dose map + 1 DVH per call) */
 function SentImages({ rows, version }: { rows: any[]; version: string }) {
   const [i, setI] = useState(0), [zoom, setZoom] = useState("")
   const r = rows[Math.min(i, rows.length - 1)]
@@ -442,7 +442,7 @@ function DvhImage({ plan, label, version }: { plan: string; label: string; versi
     ? <Note tone="bad">{label} DVH 그림을 불러오지 못했습니다. "정합부터 다시 계산"을 누르면 다시 만들어집니다.</Note>
     : <img className="mx-auto max-h-[80vh] w-full rounded-lg bg-white object-contain" src={src} alt={`${label} DVH`} onError={() => setFailed(true)} />
 }
-/** BT 계획 횟수와 총 선량. RTPLAN(RP)에 적힌 값과 같은지 함께 표시한다. */
+/** Number of fractions and total dose of the BT plan. Also shows whether they match the values written in the RTPLAN (RP). */
 function BtCourse({ o, rp }: { o: any; rp: any }) {
   const n = o.course.planned_fractions, rx = o.bt.prescription_gy, done = o.delivered?.length || 0
   const same = rp && rp.fractions_planned === n && (rp.fraction_dose_gy == null || Math.abs(rp.fraction_dose_gy - rx) < 0.01)
@@ -452,7 +452,7 @@ function BtCourse({ o, rp }: { o: any; rp: any }) {
       : <span className="ml-2 text-[0.85em] text-amber-600 dark:text-amber-400">RTPLAN에는 {rp.fractions_planned} fx{rp.fraction_dose_gy ? ` × ${fmt(rp.fraction_dose_gy)} Gy` : ""}</span> : null}</>
 }
 
-/** TPS가 계산한 선량을 자체 TG-43 엔진으로 다시 계산해 비교한 결과 */
+/** Result of recomputing the TPS-calculated dose with the in-house TG-43 engine and comparing */
 function TpsCheck({ r }: { r: any }) {
   const [data, setData] = useState<any>(r), [err, setErr] = useState("")
   useEffect(() => {

@@ -1,29 +1,29 @@
-"""계획 조회 도구 — 모델이 계획의 중요 지점을 직접 찾아보며 조정하게 한다 (MCP 형태).
+"""Plan query tools — let the model look up the key points of a plan itself while adjusting it (MCP style).
 
-모델은 지금까지 지표 표(와 vlm에서는 그림)만 받았다. 그것만으로는 "어느 장기의 어느 부분이
-어느 카테터 때문에 높은가", "이 가중치를 올리면 실제로 무엇이 얼마나 움직이는가"를 알 수
-없어 추측으로 가중치를 움직였다. 이 모듈은 그 질문에 **결정론적 계산으로** 답하는 도구를 준다.
+Until now the model received only the metric table (plus figures in vlm). That alone cannot tell it "which part
+of which organ is high because of which catheter" or "what actually moves, and by how much, if this weight is
+raised", so it moved weights by guesswork. This module provides tools that answer those questions **by deterministic calculation**.
 
-  plan_key_points     : 중요 지점 — 장기별 고선량 2 cm³와 표적 저선량부가 어디에 있고,
-                        어느 카테터·dwell 위치가 그 선량을 만드는가
-  tradeoff            : 표적 D90을 올리면 각 장기가 얼마나 따라 오르는가 (균일 배율, 정확한 값)
-  weight_sensitivity  : 가중치를 하나씩 움직였을 때 가드 표가 어떻게 바뀌는가
-  try_adjustment      : 조정안을 확정하기 전에 미리 돌려 본다 (what-if). 상태를 바꾸지 않는다
-  protocol_guidance   : EMBRACE II 프로토콜의 계획 원칙과 우선순위
+  plan_key_points     : key points — where each organ's high-dose 2 cm³ and the target's low-dose region are,
+                        and which catheters / dwell positions produce that dose
+  tradeoff            : how much each organ rises when the target D90 is raised (uniform scaling, exact values)
+  weight_sensitivity  : how the guard table changes when the weights are moved one at a time
+  try_adjustment      : run an adjustment in advance before committing it (what-if). Does not change state
+  protocol_guidance   : planning principles and priorities of the EMBRACE II protocol
 
-근거가 된 문헌
-  - Shen et al. PMB 2019 (가중치 조정 정책): 가중치 변화에 대한 지표 반응을 보고 조정한다
+Supporting literature
+  - Shen et al. PMB 2019 (weight-tuning policy): adjust by observing how the metrics respond to weight changes
     -> weight_sensitivity
-  - GPT-RadPlan (arXiv:2406.15609), Wei et al. Radiat Oncol 2025: 평가 결과를 되먹여 반복 조정한다
-    -> try_adjustment로 한 번의 호출 안에서 미리 평가
-  - Oud 2020 / Rossi 2025 (BiCycle wish-list): 제약을 우선순위 순서로 푼다
+  - GPT-RadPlan (arXiv:2406.15609), Wei et al. Radiat Oncol 2025: feed evaluation results back and adjust iteratively
+    -> evaluate in advance within a single call via try_adjustment
+  - Oud 2020 / Rossi 2025 (BiCycle wish-list): solve the constraints in priority order
     -> priority_order
-  - EMBRACE II 프로토콜 10.6절: limit 먼저, 질 선량 낮추기, 움직이는 장의 취급
+  - EMBRACE II protocol section 10.6: limits first, lowering the vaginal dose, handling of mobile bowel
     -> protocol_guidance
 
-연구 방향과의 관계: 도구는 **읽기와 미리 계산**만 한다. 모델이 dwell time을 직접 정하지 않는다는
-원칙은 그대로다 — 모델은 여전히 가중치·목표선량만 내고, dwell time은 볼록 최적화기가 계산하며,
-최종 통과 여부는 가드가 dwell time에서 지표를 다시 계산해 정한다.
+Relation to the research direction: the tools only **read and pre-compute**. The principle that the model does not
+set dwell times directly is unchanged — the model still outputs only weights and target doses, the convex optimizer computes the dwell times,
+and the final pass/fail is decided by the guard, which recomputes the metrics from the dwell times.
 """
 
 from __future__ import annotations
@@ -44,11 +44,11 @@ MOBILE = ("Sigmoid", "Bowel")
 
 
 # ---------------------------------------------------------------------------
-# 공용 계산
+# Shared calculations
 # ---------------------------------------------------------------------------
 @contextmanager
 def _keep_last_t(fr):
-    """fraction.evaluate()는 마지막 dwell time을 기억한다 (그림이 따라가게). 조회가 그것을 바꾸지 않게 한다."""
+    """fraction.evaluate() remembers the last dwell times (so the figures follow). Keep queries from changing that."""
     saved = None if fr.last_t is None else fr.last_t.copy()
     try:
         yield
@@ -57,7 +57,7 @@ def _keep_last_t(fr):
 
 
 def guard_of(session, t, with_institution: bool = True):
-    """dwell time에서 지표를 다시 계산해 가드에 넣는다 (참고용 voxel 누적은 계산하지 않는다)."""
+    """Recompute the metrics from the dwell times and feed them to the guard (the reference voxel accumulation is not computed)."""
     fr = session.fraction
     with _keep_last_t(fr):
         metrics = fr.evaluate(t)
@@ -67,7 +67,7 @@ def guard_of(session, t, with_institution: bool = True):
 
 
 def totals_of(report) -> dict[str, dict]:
-    """가드 보고서 -> {제약 key: 예측 총 EQD2, aim, limit, 판정}."""
+    """Guard report -> {constraint key: predicted total EQD2, aim, limit, verdict}."""
     out = {}
     for r in report.rows:
         if r.status == NOT_EVALUATED or r.projection is None:
@@ -81,15 +81,15 @@ def totals_of(report) -> dict[str, dict]:
 
 
 def _level(row: dict) -> int | None:
-    """프로토콜 우선순위 (작을수록 먼저). 충족한 항목은 None."""
+    """Protocol priority (smaller = earlier). None for items that are met."""
     s, name, target = row["status"], row["structure"], row["type"] == "target"
     if s == REJECT:
         if target:
-            return 1                                  # 표적 limit
-        return 3 if name in MOBILE else 2             # OAR limit (움직이는 장은 그다음)
+            return 1                                  # target limit
+        return 3 if name in MOBILE else 2             # OAR limit (mobile bowel comes after)
     if s == WARN:
         if name == "RV_point":
-            return 4                                  # 질 선량: 프로토콜 1순위 aim
+            return 4                                  # vaginal dose: the protocol's first-priority aim
         if name == "HR_CTV" and row["label"].endswith("D90"):
             return 5
         if target:
@@ -103,7 +103,7 @@ LEVEL_NAME = {1: "표적 limit", 2: "장기 limit", 3: "장기 limit (움직이�
 
 
 def priority_order(report) -> list[dict]:
-    """미충족 항목을 프로토콜 우선순위 순서로 (wish-list). 맨 앞이 지금 먼저 풀 것."""
+    """Unmet items in protocol priority order (wish-list). The first one is what to solve first now."""
     rows = []
     for key, row in totals_of(report).items():
         lv = _level(row)
@@ -119,14 +119,14 @@ def priority_order(report) -> list[dict]:
 
 
 def _direction(v: np.ndarray) -> str:
-    """환자좌표 벡터 [mm]를 말로 (x: 환자 왼쪽 +, y: 뒤쪽 +, z: 머리 쪽 +)."""
+    """Patient-coordinate vector [mm] in words (x: patient left +, y: posterior +, z: cranial +)."""
     names = (("오른쪽", "왼쪽"), ("앞", "뒤"), ("발 쪽", "머리 쪽"))
     parts = [f"{names[i][int(v[i] > 0)]} {abs(v[i]):.0f} mm" for i in np.argsort(-np.abs(v)) if abs(v[i]) >= 2.0]
     return ", ".join(parts[:2]) or "선원 중심과 거의 같은 위치"
 
 
 def _contributors(K: np.ndarray, t: np.ndarray, channel_of: np.ndarray, top: int) -> tuple[list, list]:
-    """관심 영역 평균선량에 대한 채널별·dwell별 기여 비율. K: (n_dwell, n_points)."""
+    """Per-channel and per-dwell contribution fractions to the mean dose of a region of interest. K: (n_dwell, n_points)."""
     c = np.asarray(t, dtype=float) * K.mean(axis=1)
     total = float(c.sum()) or 1.0
     channels = [{"channel": int(ch), "share_pct": round(100.0 * float(c[channel_of == ch].sum()) / total, 1)}
@@ -143,7 +143,7 @@ def _contributors(K: np.ndarray, t: np.ndarray, channel_of: np.ndarray, top: int
 
 
 def key_points(session, t, top: int = 3) -> dict:
-    """계획의 중요 지점: 장기별 고선량 2 cm³, 표적 저선량부, 기준점. 누가 그 선량을 만드는지 함께."""
+    """Key points of the plan: each organ's high-dose 2 cm³, the target's low-dose region, reference points. Together with what produces that dose."""
     fr, cfg = session.fraction, session.cfg
     ctx = fr.ctx
     t = np.asarray(t, dtype=float)
@@ -191,7 +191,7 @@ def key_points(session, t, top: int = 3) -> dict:
             out["organs" if c.type == "oar" else "targets"].append(item)
         elif c.metric == "point_Gy" and name in fr._points:
             Kp = fr._points[name]
-            if name != "PointA":                       # OAR 기준점은 가장 높은 점
+            if name != "PointA":                       # for OAR reference points, the highest point
                 Kp = Kp[:, [int(np.argmax(Kp.T @ t))]]
             ch, dw = _contributors(Kp, t, channel_of, top)
             out["points"].append({"point": name, "total_eqd2": row["total"], "aim": row["aim"],
@@ -208,7 +208,7 @@ def key_points(session, t, top: int = 3) -> dict:
 
 
 def tradeoff(session, t) -> dict:
-    """표적 D90을 균일 배율로 올릴 때 각 지표가 따라 움직이는 양. 선량은 dwell time에 선형이라 정확하다."""
+    """How much each metric follows when the target D90 is raised by uniform scaling. Exact, because dose is linear in dwell time."""
     t = np.asarray(t, dtype=float)
     base = totals_of(guard_of(session, t, with_institution=False))
     key = "HR_CTV.D90_Gy"
@@ -253,7 +253,7 @@ def tradeoff(session, t) -> dict:
 
 
 def protocol_guidance(cfg, topic: str = "all") -> str:
-    """EMBRACE II 프로토콜의 계획 원칙 (10.6절)과 이 연구에서 쓰는 우선순위."""
+    """Planning principles of the EMBRACE II protocol (section 10.6) and the priorities used in this study."""
     p = cfg.raw.get("protocol") or {}
     v = p.get("vaginal_dose_control") or {}
     rows = []
@@ -290,7 +290,7 @@ def protocol_guidance(cfg, topic: str = "all") -> str:
 
 
 # ---------------------------------------------------------------------------
-# 글로 옮기기 (모델에 주는 형식)
+# Rendering as text (the format given to the model)
 # ---------------------------------------------------------------------------
 def _dwell_text(d: dict) -> str:
     return f"채널 {d['channel']}의 {d['position_in_channel']}/{d['n_positions']}번째 ({d['time_s']:g} s, {d['share_pct']:g} %)"
@@ -355,28 +355,28 @@ def _diff_text(before: dict, after: dict, verdict: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 살아 있는 계획에 붙는 도구함 (에이전트 루프용)
+# Toolbox attached to a live plan (for the agent loop)
 # ---------------------------------------------------------------------------
 class PlanToolbox:
-    """에이전트 루프 안에서 모델이 부르는 도구. 현재 계획과 최적화 문제를 본다."""
+    """Tools the model calls inside the agent loop. They look at the current plan and the optimization problem."""
 
     def __init__(self, session, problem, goals, normalizer=None, target_names=("GTV", "HR_CTV", "IR_CTV")):
         self.session, self.problem, self.goals = session, problem, goals
         self.normalizer = normalizer
         self.target_names = target_names
         self.structures = [o.name for o in problem.objectives]
-        self.max_change_factor = 0.0          # 필수 목표 충족 상태에서의 변경 폭 제한 (루프가 알려 준다)
+        self.max_change_factor = 0.0          # limit on the change size while the required goals are met (set by the loop)
         self.max_adjustments = 0
-        self.log: list[dict] = []             # 모델이 부른 도구 기록 (화면·감사용)
+        self.log: list[dict] = []             # record of the tools the model called (for the UI and audit)
         self._cache: dict = {}
 
-    # -- 상태 -----------------------------------------------------------------
+    # -- State -----------------------------------------------------------------
     def current_t(self) -> np.ndarray:
         fr = self.session.fraction
         return fr.last_t if fr.last_t is not None else fr.initial_t
 
     def _solve(self, params: dict) -> tuple[np.ndarray, list[str]]:
-        """가중치를 잠시 바꿔 최적화하고 되돌린다. 확정 때와 같은 안전장치를 거친다."""
+        """Temporarily change the weights, optimize, then restore. Goes through the same safeguards as at confirmation."""
         saved = copy.deepcopy(self.problem.get_weights())
         notes = enforce_no_target_dose_max(params, self.target_names)
         notes += apply_trust_region(params, saved, self.max_change_factor)
@@ -391,7 +391,7 @@ class PlanToolbox:
             self.problem.load_weights(saved)
         return t, notes
 
-    # -- 도구 -----------------------------------------------------------------
+    # -- Tools -----------------------------------------------------------------
     def plan_key_points(self) -> str:
         kp = key_points(self.session, self.current_t())
         text = key_points_text(kp)
@@ -403,7 +403,7 @@ class PlanToolbox:
 
     def tradeoff(self) -> str:
         text = tradeoff_text(tradeoff(self.session, self.current_t()))
-        # 표적 선량을 실제로 움직이는 손잡이를 알려 준다 (D90은 dose_min을 따라간다)
+        # Tell the model which knob actually moves the target dose (D90 follows dose_min)
         cur = (self.problem.get_weights()["structures"].get("HR_CTV") or {}).get("dose_min")
         lim = next((g.limit for g in self.goals if g.structure == "HR_CTV" and g.metric == "D90_Gy"
                     and g.kind == "min" and g.hard), None)
@@ -424,7 +424,7 @@ class PlanToolbox:
         return protocol_guidance(self.session.cfg, topic)
 
     def weight_sensitivity(self) -> str:
-        """가중치를 하나씩 움직였을 때의 결과. 현재 가중치에서 다시 최적화한 값과 비교한다."""
+        """Result of moving the weights one at a time. Compared against values re-optimized at the current weights."""
         key = json.dumps(self.problem.get_weights(), sort_keys=True, default=str) + f"|{self.max_change_factor}"
         if key in self._cache:
             return self._cache[key]
@@ -436,7 +436,7 @@ class PlanToolbox:
         for name in self.structures:
             field = "weight_under" if name in self.target_names else "weight_over"
             if cur[name].get("dose_max" if field == "weight_over" else "dose_min") is None:
-                continue                      # 상한·하한이 없는 항목은 가중치를 움직여도 효과가 없다
+                continue                      # for items with no upper / lower bound, moving the weight has no effect
             w = float(cur[name].get(field) or 0.0)
             new = w * factor if w > 0 else 1.0
             try:
@@ -449,7 +449,7 @@ class PlanToolbox:
         return self._cache[key]
 
     def try_adjustment(self, adjustments: list | None = None, lam_smooth: float | None = None) -> str:
-        """조정안을 확정하지 않고 미리 돌려 본다. 최종 답과 같은 형식의 adjustments를 받는다."""
+        """Run an adjustment in advance without committing it. Takes adjustments in the same format as the final answer."""
         raw = {"adjustments": adjustments or []}
         if lam_smooth is not None:
             raw["lam_smooth"] = lam_smooth
@@ -471,7 +471,7 @@ class PlanToolbox:
         text += "\n" + priority_text(rep)
         return text
 
-    # -- 모델에 알리는 도구 목록 (OpenAI 함수 호출 형식) -------------------------
+    # -- Tool list announced to the model (OpenAI function-calling format) -------------------------
     def specs(self) -> list[dict]:
         adj = {"type": "array", "maxItems": 8, "items": {
             "type": "object",
@@ -500,7 +500,7 @@ class PlanToolbox:
         ]
 
     def call(self, name: str, args: dict | str | None) -> str:
-        """도구 하나를 실행한다. 어떤 입력에도 예외를 내지 않고 글로 답한다."""
+        """Run one tool. Never raises on any input; answers in text."""
         if isinstance(args, str):
             try:
                 args = json.loads(args) if args.strip() else {}
@@ -517,13 +517,13 @@ class PlanToolbox:
                 result = table[name](**args)
             except TypeError as e:
                 result = f"인자가 맞지 않습니다: {e}"
-            except Exception as e:                       # 도구 오류가 계획 과정을 멈추지 않게 한다
+            except Exception as e:                       # keep a tool error from stopping the planning process
                 result = f"도구 실행 오류: {type(e).__name__}: {e}"
         self.log.append({"tool": name, "arguments": args, "result": result})
         return result
 
     def digest(self) -> str:
-        """매 호출에 미리 넣어 주는 조회 결과 — 모델이 도구를 부르지 않아도 중요 지점은 본다."""
+        """Lookup results injected into every call up front — the model sees the key points even without calling a tool."""
         return ("## 도구가 미리 조회한 결과 (결정론적 계산)\n"
                 "### 우선순위\n" + self.priorities() +
                 "\n\n### 중요 지점 — 어디가 왜 높은가 / 낮은가\n" + self.plan_key_points() +

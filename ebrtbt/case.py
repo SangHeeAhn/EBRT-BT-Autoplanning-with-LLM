@@ -1,13 +1,13 @@
-"""환자 폴더 읽기와 세션 구성.
+"""Reading a patient folder and building a session.
 
-폴더 구조 (data/README.md 참조)
+Folder layout (see data/README.md)
     <case>/
-      case.json            (선택) 처방·계획 fraction 수 등
-      ebrt/                EBRT 계획 CT, RTSTRUCT, RTPLAN, RTDOSE  (하위 폴더 허용)
-      bt/fx1/ fx2/ ...     BT fraction별 CT, RTSTRUCT, RTPLAN      (*.dcm, 폴더 바로 아래)
+      case.json            (optional) prescription, planned fraction count, etc.
+      ebrt/                EBRT planning CT, RTSTRUCT, RTPLAN, RTDOSE  (subfolders allowed)
+      bt/fx1/ fx2/ ...     CT, RTSTRUCT, RTPLAN per BT fraction        (*.dcm, directly under the folder)
 
-`open_session()`이 이번 fraction의 TG-43 문맥, 치료 경과(Course), EBRT 선량,
-정합, voxel 배경을 한 번에 준비한다. EBRT 폴더가 없어도 처방 균일 가정으로 동작한다.
+`open_session()` prepares, in one go, the TG-43 context of the current fraction, the treatment course (Course), the EBRT dose,
+the registration and the voxel background. Without an EBRT folder it still works, assuming a uniform prescription dose.
 """
 
 from __future__ import annotations
@@ -39,18 +39,18 @@ _SCAN_TAGS = ["Modality", "SOPInstanceUID", "SeriesInstanceUID", "FrameOfReferen
 
 
 def scan_dicom(folder: str | Path, recursive: bool = True) -> dict[str, list[str]]:
-    """폴더의 DICOM을 modality별로 모은다 (확장자가 없어도 읽어 본다).
+    """Collect the DICOM files of a folder by modality (files without an extension are tried too).
 
-    * RTSTRUCT가 여러 개면 RTPLAN이 참조하는 것을 맨 앞에 둔다 (호출부는 [0]을 쓴다).
-    * CT/MR 시리즈가 여러 개면(scout, 재촬영 등) 하나만 남긴다: 맨 앞 RTSTRUCT와 좌표계가
-      같은 시리즈 중 슬라이스가 가장 많은 것.
+    * If there are several RTSTRUCTs, the one referenced by the RTPLAN is put first (callers use [0]).
+    * If there are several CT/MR series (scout, rescan, etc.), only one is kept: among the series sharing the
+      frame of reference of the first RTSTRUCT, the one with the most slices.
     """
     out: dict[str, list[str]] = {m: [] for m in MODALITIES}
     folder = Path(folder)
     if not folder.is_dir():
         return out
-    series: dict[str, tuple[str, str]] = {}          # 영상 경로 -> (시리즈 UID, FoR)
-    struct: dict[str, tuple[str, str]] = {}          # RTSTRUCT 경로 -> (SOP UID, FoR)
+    series: dict[str, tuple[str, str]] = {}          # image path -> (series UID, FoR)
+    struct: dict[str, tuple[str, str]] = {}          # RTSTRUCT path -> (SOP UID, FoR)
     plan_refs: set[str] = set()
     it = folder.rglob("*") if recursive else folder.glob("*")
     for p in sorted(it):
@@ -121,10 +121,10 @@ def find_case(root: str | Path) -> CaseLayout:
 
 # ---------------------------------------------------------------------------
 class FractionPlan:
-    """BT fraction 하나 — PlanContext에 point 선량 지표를 더한 것.
+    """One BT fraction — a PlanContext with point-dose metrics added.
 
-    evaluate(t)는 구조물 DVH 지표(물리선량 Gy)와 설정의 point 지표(PointA, RV_point)를
-    돌려준다. 마지막으로 평가한 dwell time을 기억해 영상 렌더링이 따라갈 수 있게 한다.
+    evaluate(t) returns the structure DVH metrics (physical dose, Gy) and the point metrics from the settings (PointA, RV_point).
+    It remembers the last evaluated dwell times so that image rendering can follow.
     """
 
     def __init__(self, ctx: PlanContext, cfg: Config, index: int, folder: str = ""):
@@ -141,17 +141,17 @@ class FractionPlan:
                 self._points[canon] = compute_kernel(ctx.calc, np.asarray(pts),
                                                      ctx.plan.dwells, ctx.sk)
 
-    # PlanContext 위임 ------------------------------------------------------
+    # PlanContext delegation ------------------------------------------------------
     def __getattr__(self, name):
         return getattr(self.ctx, name)
 
     @property
     def initial_t(self) -> np.ndarray:
-        """TPS에서 넘어온 초기 BT 계획의 dwell time."""
+        """Dwell times of the initial BT plan received from the TPS."""
         return self.ctx.clinical_t
 
     def point_doses(self, t) -> dict[str, float]:
-        """계획에 들어 있는 모든 선량 기준점의 1 fx 물리선량 [Gy] (이름은 TPS에서 붙인 그대로)."""
+        """Physical dose for 1 fx [Gy] at every dose reference point in the plan (names exactly as assigned in the TPS)."""
         if self._all_points is None:
             names = list(self.ctx.plan.dose_points)
             K = (compute_kernel(self.ctx.calc, np.asarray([self.ctx.plan.dose_points[n] for n in names]),
@@ -169,15 +169,15 @@ class FractionPlan:
         m = self.ctx.evaluate(t)
         for canon, K in self._points.items():
             d = K.T @ t
-            # Point A는 좌우 평균, OAR 기준점은 최댓값
+            # Point A is the left/right mean; OAR reference points use the maximum
             m[canon] = {"point_Gy": float(d.mean() if canon == "PointA" else d.max())}
         return m
 
 
 def load_fraction(folder: str | Path, cfg: Config, index: int) -> FractionPlan:
     bt = cfg.section("bt")
-    # 계획에 쓰는 구조물만 읽는다. 실제 RTSTRUCT에는 BODY·대퇴골두·자동분할 구조물이 함께
-    # 들어 있어, 전부 읽으면 그리드와 영향행렬이 불필요하게 커진다.
+    # Read only the structures used for planning. A real RTSTRUCT also contains BODY, femoral heads and
+    # auto-segmented structures; reading them all makes the grid and influence matrix needlessly large.
     rois = bt.get("structures") or sorted(
         {c.structure for c in cfg.constraints if c.metric != "point_Gy"}
         | set(cfg.required_structures))
@@ -199,9 +199,9 @@ class Session:
     ebrt_plan: EbrtPlan | None = None
     mapping: SpatialMapping | None = None
     background: VoxelBackground | None = None
-    registration: dict = field(default_factory=dict)       # 정합 QA 요약
+    registration: dict = field(default_factory=dict)       # registration QA summary
     previous: list[FractionPlan] = field(default_factory=list)
-    # voxel로 옮길 수 있는 완료 fraction: (번호, PlanContext, dwell time, 이번 CT -> 그 CT 매핑)
+    # completed fractions that can be carried over voxel-wise: (number, PlanContext, dwell times, mapping from this CT -> that CT)
     previous_maps: list = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -219,7 +219,7 @@ def _prescription(layout: CaseLayout, cfg: Config) -> list[EbrtPhaseRx]:
 
 
 def _register(fixed_files, moving_files, cfg, roi_pts, cache: Path, mode: str, log):
-    """정합 실행 (캐시 사용). 반환: (mapping, qa 요약 dict)."""
+    """Run registration (uses the cache). Returns: (mapping, QA summary dict)."""
     if mode == "identity":
         return IdentityMapping(), {"mode": "identity"}
     qa_path = cache.with_suffix(".json")
@@ -227,7 +227,7 @@ def _register(fixed_files, moving_files, cfg, roi_pts, cache: Path, mode: str, l
     reg_cfg = dict(cfg.section("registration"))
     if mode == "rigid":
         reg_cfg["mode"] = "rigid"
-    # 입력 파일·설정·알고리즘이 그대로일 때만 저장된 결과를 쓴다
+    # use the saved result only when the input files, settings and algorithm are unchanged
     inputs = [[(Path(p).name, Path(p).stat().st_size) for p in sorted(f[m])]
               for f in (fixed_files, moving_files) for m in ("CT", "RTSTRUCT")]
     finger = hashlib.sha1(json.dumps([inputs, reg_cfg, reg.ALGO_VERSION], sort_keys=True,
@@ -253,11 +253,11 @@ EBRT_METRICS_VERSION = 1
 
 
 def registration_warnings(qa: dict, cfg: Config) -> tuple[list[str], list[str]]:
-    """정합 뒤 EBRT와 BT의 구조물이 크게 어긋난 경우의 경고문과, 해당 구조물 이름.
+    """Warning text for when EBRT and BT structures are badly misaligned after registration, plus the names of those structures.
 
-    정합 품질(DSC, HD95)은 이미 계산돼 있다. 여기서는 기준을 넘는 구조물을 골라 문장으로 만든다.
-    판정(가드)은 DVH 합산이라 영향을 받지 않고, 어긋난 장기의 voxel 누적 참고값과 겹쳐 보는
-    EBRT 선량의 위치가 믿기 어렵다는 뜻이다.
+    Registration quality (DSC, HD95) has already been computed. Here the structures exceeding the criteria are picked and turned into sentences.
+    The verdict (guard) uses DVH summation and is unaffected; the warning means that the voxel-accumulation reference values of the
+    misaligned organs and the position of the overlaid EBRT dose are hard to trust.
     """
     q = cfg.raw.get("registration_qa") or {}
     dsc_min = float(q.get("structure_dsc_warn", 0.5))
@@ -286,13 +286,13 @@ def registration_warnings(qa: dict, cfg: Config) -> tuple[list[str], list[str]]:
 
 
 def _ebrt_metrics_cached(plan: EbrtPlan, ebrt_files: dict, cfg: Config, cache: Path) -> dict:
-    """EBRT 구조물 DVH 지표. 계산에 수십 초가 걸리므로 입력 파일·설정이 그대로면 저장된 값을 쓴다."""
+    """EBRT structure DVH metrics. The calculation takes tens of seconds, so saved values are used if the input files and settings are unchanged."""
     spacing = float(cfg.get("accumulation", "ebrt_struct_spacing_mm", 2.5))
     inputs = [[(Path(p).name, Path(p).stat().st_size, Path(p).stat().st_mtime_ns) for p in sorted(ebrt_files[m])]
               for m in ("RTSTRUCT", "RTDOSE", "RTPLAN")]
     finger = hashlib.sha1(json.dumps(
         [inputs, spacing, [ph.fractions for ph in plan.phases], cfg.raw.get("alpha_beta"),
-         [(c.structure, c.alpha_beta) for c in cfg.constraints],      # 제약표에서 α/β를 바꾼 경우
+         [(c.structure, c.alpha_beta) for c in cfg.constraints],      # in case α/β was changed in the constraint table
          cfg.raw.get("roi_aliases"), EBRT_METRICS_VERSION], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
     try:
         saved = json.loads(cache.read_text("utf-8"))
@@ -305,7 +305,7 @@ def _ebrt_metrics_cached(plan: EbrtPlan, ebrt_files: dict, cfg: Config, cache: P
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps({"fingerprint": finger, "metrics": metrics}, ensure_ascii=False,
                                     default=lambda o: o.item()), encoding="utf-8")
-        metrics = json.loads(cache.read_text("utf-8"))["metrics"]     # 저장본과 같은 값을 쓴다
+        metrics = json.loads(cache.read_text("utf-8"))["metrics"]     # use the same values as the saved copy
     except (OSError, TypeError, ValueError):
         pass
     return metrics
@@ -319,7 +319,7 @@ def open_session(
     work_dir: str | Path | None = None,
     log=print,
 ) -> Session:
-    """케이스 폴더에서 이번 fraction 계획에 필요한 모든 것을 준비한다."""
+    """Prepare everything needed to plan the current fraction from the case folder."""
     layout = find_case(case_dir)
     k = fraction or max(layout.fractions)
     if k not in layout.fractions:
@@ -330,7 +330,7 @@ def open_session(
     cur = load_fraction(layout.fractions[k], cfg, k)
     log(f"[BT] fx{k}: dwell {len(cur.ctx.plan.dwells)}개, 구조물 {sorted(cur.ctx.kernels)}")
 
-    # --- 완료 fraction ------------------------------------------------------
+    # --- completed fractions ------------------------------------------------------
     previous: list[FractionPlan] = []
     delivered: list[FractionRecord] = []
     for j in sorted(layout.fractions):
@@ -347,7 +347,7 @@ def open_session(
             delivered.append(FractionRecord(index=j, metrics={}, label="missing"))
         delivered.sort(key=lambda r: r.index)
 
-    # 계획 fraction 수: case.json > BT RTPLAN(NumberOfFractionsPlanned) > 설정 기본값
+    # Planned fraction count: case.json > BT RTPLAN (NumberOfFractionsPlanned) > settings default
     plan_n = int(getattr(cur.ctx.plan, "n_fractions", 0) or 0)
     if "bt_planned_fractions" in layout.meta:
         planned = int(layout.meta["bt_planned_fractions"])
@@ -398,7 +398,7 @@ def open_session(
     else:
         notes.append("EBRT RTSTRUCT가 없어 환자별 EBRT DVH 합산(patient_dvh)은 계산하지 않습니다.")
 
-    # --- 정합 + voxel 배경 ---------------------------------------------------
+    # --- registration + voxel background ---------------------------------------------------
     if registration == "none":
         return sess
     bf = scan_dicom(layout.fractions[k], recursive=False)
@@ -410,10 +410,10 @@ def open_session(
     try:
         sess.mapping, sess.registration = _register(
             bf, ef, cfg, roi, work / "registration" / f"fx{k}_to_ebrt.npz", mode, log)
-    except Exception as e:                       # 정합 실패는 결정 경로를 막지 않는다
+    except Exception as e:                       # a registration failure does not block the decision path
         notes.append(f"정합 실패 — voxel 누적을 생략합니다: {e}")
         return sess
-    # 정합 평가 화면에서 저장한 수동 정합이 있으면 자동 결과 대신 쓴다 (강체)
+    # If a manual registration saved from the registration review screen exists, use it instead of the automatic result (rigid)
     from .manual_reg import session_override
     manual, sess.registration, warn = session_override(work, k, bf, ef, sess.registration)
     if manual is not None:

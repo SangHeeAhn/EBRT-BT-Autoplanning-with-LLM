@@ -1,16 +1,16 @@
-"""박스제약 dwell time 역최적화.
+"""Box-constrained inverse optimization of dwell times.
 
     min_t  J(t)    s.t.  0 <= t <= t_max
 
-J는 볼록·C^1 이므로 전역 최적해가 유일한 값을 갖는다 (objectives.py 참조).
+J is convex and C^1, so the global optimum has a unique value (see objectives.py).
 
-백엔드
+Backends
 ------
-* "lbfgsb"  : scipy.optimize.minimize(method="L-BFGS-B"). 기본값, 가장 빠름.
-* "fista"   : 투영 가속경사법 (Beck & Teboulle). numpy만으로 동작하는 폴백.
-              scipy가 없는 임상 PC에서도 돌아가야 하므로 유지한다.
+* "lbfgsb"  : scipy.optimize.minimize(method="L-BFGS-B"). Default, fastest.
+* "fista"   : accelerated projected gradient method (Beck & Teboulle). A fallback that runs on numpy alone.
+              Kept because it must also run on clinical PCs without scipy.
 
-두 백엔드는 같은 해로 수렴해야 하며, 테스트에서 이를 검증한다.
+Both backends must converge to the same solution; the tests verify this.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import numpy as np
 
 from .objectives import OptimizationProblem
 
-try:  # scipy는 선택 의존성
+try:  # scipy is an optional dependency
     from scipy.optimize import minimize as _scipy_minimize
     HAVE_SCIPY = True
 except ImportError:  # pragma: no cover
@@ -46,17 +46,17 @@ class OptResult:
 
 # ---------------------------------------------------------------------------
 def kkt_residual(problem: OptimizationProblem, t: np.ndarray) -> float:
-    """박스제약 1차 최적성 잔차 (projected gradient norm, 무한대 노름).
+    """Box-constrained first-order optimality residual (projected gradient norm, infinity norm).
 
-    내부점(0 < t < t_max) : |g| 가 0이어야 한다
-    하한(t = 0)           : g >= 0 이어야 한다  -> 위반량 = max(0, -g)
-    상한(t = t_max)       : g <= 0 이어야 한다  -> 위반량 = max(0,  g)
+    interior (0 < t < t_max) : |g| must be 0
+    lower bound (t = 0)      : g must be >= 0  -> violation = max(0, -g)
+    upper bound (t = t_max)  : g must be <= 0  -> violation = max(0,  g)
     """
     _, g = problem.value_and_grad(t)
     lo = t <= 1e-12
     hi = t >= problem.t_max - 1e-12
     r = g.copy()
-    r[lo] = np.minimum(g[lo], 0.0)   # 하한에서 음의 gradient만 위반
+    r[lo] = np.minimum(g[lo], 0.0)   # at the lower bound only a negative gradient is a violation
     r[hi] = np.maximum(g[hi], 0.0)
     return float(np.max(np.abs(r))) if len(r) else 0.0
 
@@ -72,20 +72,20 @@ def _solve_fista(
     max_iter: int,
     tol: float,
 ) -> OptResult:
-    """투영 가속경사법 + 역추적 선탐색 (Beck & Teboulle 2009)."""
+    """Accelerated projected gradient method + backtracking line search (Beck & Teboulle 2009)."""
     t = _project(np.asarray(t0, dtype=float), problem.t_max)
     y = t.copy()
     theta = 1.0
     J, g = problem.value_and_grad(y)
 
-    # Lipschitz 상수 초기 추정
+    # initial estimate of the Lipschitz constant
     L = max(float(np.linalg.norm(g)) / max(float(np.linalg.norm(t)), 1.0), 1e-6)
 
     n_iter = 0
     for n_iter in range(1, max_iter + 1):
         Jy, gy = problem.value_and_grad(y)
 
-        # 역추적: J(t_new) <= Jy + gy.(t_new-y) + L/2 |t_new-y|^2
+        # backtracking: J(t_new) <= Jy + gy.(t_new-y) + L/2 |t_new-y|^2
         for _ in range(60):
             t_new = _project(y - gy / L, problem.t_max)
             step = t_new - y
@@ -102,7 +102,7 @@ def _solve_fista(
 
         delta = float(np.max(np.abs(t_new - t)))
         t, theta = t_new, theta_new
-        L = max(L * 0.9, 1e-9)   # 너무 커진 L을 서서히 완화
+        L = max(L * 0.9, 1e-9)   # gradually relax an L that has grown too large
 
         if delta < tol:
             break
@@ -140,11 +140,11 @@ def optimize_dwell_times(
     max_iter: int = 2000,
     tol: float = 1e-8,
 ) -> OptResult:
-    """dwell time 최적화.
+    """Dwell time optimization.
 
     Parameters
     ----------
-    t0      : 초기값 [s]. None이면 모든 dwell을 t_max/10 으로 시작.
+    t0      : initial value [s]. If None, every dwell starts at t_max/10.
     backend : "auto" | "lbfgsb" | "fista"
     """
     n = problem.n_dwell
@@ -171,7 +171,7 @@ def check_gradient(
     t: np.ndarray,
     eps: float = 1e-6,
 ) -> float:
-    """해석적 gradient vs 중심차분. 최대 상대오차를 반환한다."""
+    """Analytic gradient vs central differences. Returns the maximum relative error."""
     t = np.asarray(t, dtype=float)
     _, g = problem.value_and_grad(t)
     worst = 0.0

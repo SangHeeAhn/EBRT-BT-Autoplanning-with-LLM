@@ -15,7 +15,7 @@ async function entryFiles(entry: any): Promise<File[]> {
 
 function Brand() {
   return <div className="flex items-center gap-2.5 px-1">
-    {/* 바깥 고리 = EBRT 선량, 배 모양 = BT 등선량, 세로선과 두 점 = tandem과 ovoid */}
+    {/* outer ring = EBRT dose, pear shape = BT isodose, vertical line and two dots = tandem and ovoids */}
     <svg viewBox="0 0 32 32" className="size-10 shrink-0" aria-hidden="true">
       <rect width="32" height="32" rx="8" className="fill-primary" />
       <circle cx="16" cy="16" r="11.6" fill="none" stroke="#fff" strokeOpacity=".38" strokeWidth="1.6" />
@@ -60,7 +60,7 @@ function UploadBox() {
   </div>
 }
 
-/** 고른 케이스의 처방·계획 요약 (EBRT / BT) */
+/** Prescription and plan summary of the selected case (EBRT / BT) */
 function CaseInfo() {
   const S = useStore(), d = S.detail
   if (!S.sel || !d) return null
@@ -71,7 +71,7 @@ function CaseInfo() {
     <div className="mb-1.5 flex items-center gap-1.5 text-[0.85rem] font-semibold text-(--tone)"><span className="h-3 w-0.5 rounded-full bg-(--tone)" />{title}</div><dl className="grid grid-cols-[4.5rem_1fr] gap-x-2 gap-y-1 text-[0.85rem] leading-snug">{children}</dl></div>
   const phases: any[] = o?.course?.ebrt?.phases || [], planned = o?.course?.planned_fractions, rx = o?.bt?.prescription_gy
   const done = o?.delivered?.length ?? 0
-  // EBRT는 회색 바탕, BT(ICR)는 파란 바탕으로 구분한다
+  // EBRT is distinguished by a gray background, BT (ICR) by a blue background
   const EBRT = "space-y-2.5 rounded-xl border bg-muted/70 p-3 [--tone:var(--foreground)]", BT = "space-y-2.5 rounded-xl border border-primary/30 bg-primary/[0.08] p-3 [--tone:var(--primary)]"
   return <div className="min-h-0 flex-1 space-y-2.5 overflow-auto">
     <div className="flex items-baseline justify-between gap-2 px-1"><span className="truncate text-[0.95rem] font-semibold" title={o?.label || d.case}>{o?.label || d.case}</span><span className="shrink-0 text-[0.8rem] text-muted-foreground">{planLabel(d.fraction, bt?.fractions_planned || planned)}</span></div>

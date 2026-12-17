@@ -1,11 +1,11 @@
-"""EMBRACE-II 프로토콜 기반 임상 목표.
+"""Clinical goals based on the EMBRACE-II protocol.
 
-출처
+Source
 ----
-EMBRACE II study protocol v.1.0 (원문 PDF에서 직접 인용)
+EMBRACE II study protocol v.1.0 (quoted directly from the original PDF)
 https://www.embracestudy.dk/UserUpload/PublicDocuments/EMBRACE%20II%20Protocol.pdf
 
-인용문 (프로토콜 본문 그대로)
+Quotes (verbatim from the protocol text)
   §3.3.1 "The data supports a dose constraint of >=85Gy EQD2 to the CTVHR D90
           which is predicted to lead to a 3-year actuarial local control of >96%
           in tumours <=30cc and >91% in tumours >30cc. Dose planning aims for
@@ -19,13 +19,13 @@ https://www.embracestudy.dk/UserUpload/PublicDocuments/EMBRACE%20II%20Protocol.p
   §4.1.6 "EBRT has to be delivered as IMRT/VMAT with daily cone beam CT (IGRT)
           in 25 fractions with 1.8 Gy to a total dose of 45 Gy"
 
-★ 중요 — planning aim 과 limit 은 다른 것이다
+★ Important — planning aim and limit are different things
 ---------------------------------------------
-EMBRACE-II는 목표를 두 단계로 나눈다 (Pötter et al., Clin Transl Radiat Oncol
+EMBRACE-II splits the goals into two levels (Pötter et al., Clin Transl Radiat Oncol
 2018;9:48-60, Table 4 "Planning aims (soft constraints) and limits for
 prescribed dose (hard constraints)"; https://doi.org/10.1016/j.ctro.2018.01.001).
 
-  지표                     planning aim    limit
+  Metric                   planning aim    limit
   CTVHR D90  (EQD2_10)       > 90 Gy      > 85 Gy
   CTVHR D98  (EQD2_10)       > 75 Gy        -
   GTVres D98 (EQD2_10)       > 95 Gy      > 90 Gy
@@ -34,29 +34,29 @@ prescribed dose (hard constraints)"; https://doi.org/10.1016/j.ctro.2018.01.001)
   Rectum  D2cm3 (EQD2_3)     < 65 Gy      < 75 Gy
   Sigmoid D2cm3 (EQD2_3)     < 70 Gy*     < 75 Gy*
   Bowel   D2cm3 (EQD2_3)     < 70 Gy*     < 75 Gy*
-  (* 유착 등으로 장 루프가 고정되어 최대선량 부위가 매번 같을 때 적용)
+  (* applies when bowel loops are fixed, e.g. by adhesions, so the maximum-dose location is the same every time)
 
-본문(§3.3.7)은 "Hard constraints must be fulfilled for 80-90% of the patients,
-and soft constraints should be fulfilled as often as possible"라고 규정한다.
-따라서 aim 은 soft goal, limit 은 hard goal 로 넣는다. aim 을 hard 로 걸면
-임상적으로 수용 가능한 plan까지 '필수 위반'으로 판정되어 에이전트가 달성
-불가능한 문제를 풀게 된다 (실측: 승인된 임상 plan조차 bowel aim 70 Gy를
-0.2 Gy 초과 — limit 75 Gy 기준으로는 합격).
+The protocol text (§3.3.7) states "Hard constraints must be fulfilled for 80-90% of the patients,
+and soft constraints should be fulfilled as often as possible".
+So aims are entered as soft goals and limits as hard goals. If an aim is made hard,
+even clinically acceptable plans are judged a 'mandatory violation' and the agent ends up
+solving an unachievable problem (measured: even the approved clinical plan exceeds the bowel
+aim of 70 Gy by 0.2 Gy — it passes against the 75 Gy limit).
 
-★ 중요 — 이 수치는 **EBRT + 근접치료 누적 EQD2**다
+★ Important — these values are **cumulative EQD2 of EBRT + brachytherapy**
 ------------------------------------------------------
-프로토콜의 모든 값은 외부방사선과 근접치료를 합산한 EQD2이지, 근접치료
-fraction당 물리선량이 아니다. 따라서 이 도구에서 쓰려면
-  1) EBRT 처방(기본 45 Gy / 25 fx)을 EQD2로 환산해 빼고,
-  2) 남은 EQD2를 근접치료 fraction 수로 나눠 fraction당 물리선량으로 되돌려야
-     한다.
-그 변환을 `bt_limit_per_fraction()`이 수행한다.
+Every value in the protocol is an EQD2 summed over external beam radiotherapy and brachytherapy,
+not a physical dose per brachytherapy fraction. To use them in this tool, therefore,
+  1) convert the EBRT prescription (default 45 Gy / 25 fx) to EQD2 and subtract it, and
+  2) divide the remaining EQD2 by the number of brachytherapy fractions and convert it back to
+     physical dose per fraction.
+`bt_limit_per_fraction()` performs this conversion.
 
-가정 (모두 EMBRACE/GEC-ESTRO 관례이며, 보수적인 쪽이다)
-  - alpha/beta = 10 Gy (종양), 3 Gy (만기반응 정상조직)
-  - OAR의 D2cm3 위치가 EBRT 전량을 받는다 (중앙차폐 미사용 전제)
-  - 분할 간 DVH 최악치 합산 (같은 위치가 매번 최대선량을 받는다고 가정)
-  - 전체 치료기간(OTT) 보정은 하지 않는다
+Assumptions (all EMBRACE/GEC-ESTRO conventions, on the conservative side)
+  - alpha/beta = 10 Gy (tumor), 3 Gy (late-responding normal tissue)
+  - the D2cm3 location of an OAR receives the full EBRT dose (assuming no central shielding)
+  - worst-case DVH summation across fractions (assumes the same location receives the maximum dose every time)
+  - no correction for overall treatment time (OTT)
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ from .evaluator import Goal
 AB_TUMOR = 10.0
 AB_OAR = 3.0
 
-# 기본 EBRT (프로토콜 §4.1.6에서 고정)
+# Default EBRT (fixed by protocol §4.1.6)
 DEFAULT_EBRT_DOSE_GY = 45.0
 DEFAULT_EBRT_FRACTIONS = 25
 
@@ -77,21 +77,21 @@ DEFAULT_EBRT_FRACTIONS = 25
 @dataclass(frozen=True)
 class Embrace2Constraint:
     structure: str
-    metric: str                    # 우리 DVH 지표 이름
+    metric: str                    # name of our DVH metric
     kind: str                      # "min" | "max"
-    aim_eqd2_gy: float             # planning aim (soft) — 누적 EQD2 [Gy]
-    limit_eqd2_gy: float | None    # limit for prescribed dose (hard). 없으면 None
+    aim_eqd2_gy: float             # planning aim (soft) — cumulative EQD2 [Gy]
+    limit_eqd2_gy: float | None    # limit for prescribed dose (hard). None if absent
     alpha_beta: float
     weight: float
-    source: str                    # 프로토콜 인용 위치
+    source: str                    # location of the quote in the protocol
 
     @property
     def eqd2_gy(self) -> float:
-        """하위호환 — 예전 단일 값은 planning aim에 해당한다."""
+        """Backward compatibility — the former single value corresponds to the planning aim."""
         return self.aim_eqd2_gy
 
 
-# 프로토콜에서 직접 확인한 값만 넣는다 (Table 4 + 본문 인용).
+# Only values confirmed directly in the protocol are included (Table 4 + quotes from the text).
 CONSTRAINTS: tuple[Embrace2Constraint, ...] = (
     Embrace2Constraint("HR_CTV", "D90_Gy", "min", 90.0, 85.0, AB_TUMOR, 3.0,
                        "§3.3.1/Table 4 CTVHR D90 aim>=90, limit>=85 Gy"),
@@ -111,7 +111,7 @@ CONSTRAINTS: tuple[Embrace2Constraint, ...] = (
                        "§3.3.5/Table 4 bowel D2cm3 aim<70, limit<75 Gy"),
 )
 
-# 프로토콜에 있으나 본 도구의 지표로 직접 매핑되지 않는 것 (참고용)
+# In the protocol but not mapped directly to a metric of this tool (for reference)
 NOT_IMPLEMENTED = (
     "recto-vaginal point < 65 Gy (§2) — dose point 기반이라 DVH 지표가 아님",
     "PIBS, 질 점막 선량 — 별도 reference point 필요",
@@ -124,7 +124,7 @@ NOT_IMPLEMENTED = (
 # ---------------------------------------------------------------------------
 def eqd2(total_dose_gy: float, dose_per_fraction_gy: float,
          alpha_beta: float) -> float:
-    """선형이차 모델 EQD2.
+    """Linear-quadratic model EQD2.
 
         EQD2 = D * (d + a/b) / (2 + a/b)
     """
@@ -146,14 +146,14 @@ def bt_limit_per_fraction(
     ebrt_dose_gy: float = DEFAULT_EBRT_DOSE_GY,
     ebrt_fractions: int = DEFAULT_EBRT_FRACTIONS,
 ) -> float:
-    """누적 EQD2 목표 -> 근접치료 **fraction당 물리선량** [Gy].
+    """Cumulative EQD2 goal -> brachytherapy **physical dose per fraction** [Gy].
 
-    남은 EQD2를 n회로 나눠 받으려면 fraction당 얼마여야 하는가:
-        n * d * (d + ab) / (2 + ab) = R        (R = 누적목표 - EBRT EQD2)
+    What dose per fraction is needed to deliver the remaining EQD2 in n fractions:
+        n * d * (d + ab) / (2 + ab) = R        (R = cumulative goal - EBRT EQD2)
         => n*d^2 + n*ab*d - R*(2+ab) = 0
         => d = [-n*ab + sqrt((n*ab)^2 + 4*n*R*(2+ab))] / (2n)
 
-    EBRT만으로 이미 목표를 넘으면 0을 반환한다 (근접치료 여유 없음).
+    Returns 0 if EBRT alone already exceeds the goal (no room for brachytherapy).
     """
     if n_bt_fractions <= 0:
         raise ValueError("n_bt_fractions는 1 이상이어야 합니다")
@@ -172,7 +172,7 @@ def cumulative_eqd2_from_bt(
     ebrt_dose_gy: float = DEFAULT_EBRT_DOSE_GY,
     ebrt_fractions: int = DEFAULT_EBRT_FRACTIONS,
 ) -> float:
-    """fraction당 근접치료 물리선량 -> EBRT 포함 누적 EQD2 [Gy]. (리포트용)"""
+    """Brachytherapy physical dose per fraction -> cumulative EQD2 including EBRT [Gy]. (for reports)"""
     d = float(bt_dose_per_fraction_gy)
     bt = eqd2(d * n_bt_fractions, d, alpha_beta)
     return ebrt_eqd2(ebrt_dose_gy, ebrt_fractions, alpha_beta) + bt
@@ -185,14 +185,14 @@ def goals_from_embrace2(
     ebrt_dose_gy: float = DEFAULT_EBRT_DOSE_GY,
     ebrt_fractions: int = DEFAULT_EBRT_FRACTIONS,
 ) -> tuple[list[Goal], list[str]]:
-    """EMBRACE-II 누적 EQD2 목표를 fraction당 물리선량 목표로 환산한다.
+    """Convert EMBRACE-II cumulative EQD2 goals into physical-dose-per-fraction goals.
 
-    planning aim 은 soft goal, limit for prescribed dose 는 hard goal 로
-    각각 만든다 (Table 4). limit 이 없는 지표는 soft goal 하나만 나온다.
+    The planning aim becomes a soft goal and the limit for prescribed dose a hard goal,
+    one each (Table 4). A metric without a limit yields only one soft goal.
 
     Returns
     -------
-    (goals, 설명 줄 리스트)
+    (goals, list of explanation lines)
     """
     goals: list[Goal] = []
     lines: list[str] = [
@@ -250,10 +250,10 @@ def eqd2_report(
     ebrt_fractions: int = DEFAULT_EBRT_FRACTIONS,
     available_structures: set[str] | None = None,
 ) -> str:
-    """계산된 fraction당 선량을 누적 EQD2로 되돌려 프로토콜 값과 대조.
+    """Convert the computed per-fraction doses back to cumulative EQD2 and compare with the protocol values.
 
-    aim(soft)과 limit(hard)을 함께 보여준다. limit 위반만이 프로토콜상
-    '지켜야 하는 선'을 넘은 것이다.
+    Shows aim (soft) and limit (hard) together. Only a limit violation crosses
+    the line that 'must be kept' under the protocol.
     """
     lines = [f"{'구조물':<10}{'지표':<8}{'BT/fx':>8}{'누적EQD2':>10}"
              f"{'aim':>9}{'여유':>8}{'limit':>9}{'여유':>8}  판정",

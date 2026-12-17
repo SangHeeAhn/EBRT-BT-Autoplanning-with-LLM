@@ -1,5 +1,5 @@
-// 계획 작업표 (brachytherapy plan work sheet): 처방, 1 fx 선량 요약, EBRT 포함 EQD2를
-// 초기안·조정안·편집안으로 나란히 놓고 EMBRACE aim·limit과 대조한다.
+// Plan work sheet (brachytherapy plan work sheet): places the prescription, the 1 fx dose summary and EQD2 including EBRT
+// side by side for the initial, proposed and edited plans, and checks them against the EMBRACE aim and limit.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react"
 import { Printer, X } from "lucide-react"
@@ -30,7 +30,7 @@ function classify(c: any, v: number): string {
 const aimText = (c: any) => (!c || c.aim == null ? "" : c.kind === "min" ? `> ${c.aim}${c.aim_upper ? `, < ${c.aim_upper}` : ""}` : `< ${c.aim}`)
 const limText = (c: any) => (!c || c.limit == null ? "" : `${c.kind === "min" ? ">" : "<"} ${c.limit}`)
 
-/** 초기안 대비 변화 표시 */
+/** Show the change relative to the initial plan */
 function Delta({ v, base, n = 2 }: { v: number | null | undefined; base: number | null | undefined; n?: number }) {
   if (v == null || base == null || Math.abs(v - base) < 0.5 * 10 ** -n) return null
   return <span className={cn("ml-1.5 text-[0.75rem] font-normal", v > base ? "text-orange-500" : "text-sky-500")}>{v > base ? "+" : "−"}{Math.abs(v - base).toFixed(n)}</span>
@@ -46,7 +46,7 @@ export function WorkSheet({ d, onClose }: { d: any; onClose: () => void }) {
   const bt = d.plan_info?.bt || {}, rx = o.bt.prescription_gy, nfx = bt.fractions_planned || nDone + nRem
   const ebrtEqd2 = (ab: number) => phases.reduce((a: number, p: any) => a + (p.dose_gy * (p.dose_gy / p.fractions + ab)) / (2 + ab), 0)
   const keys: string[] = w ? Object.keys(w.plans) : []
-  /** 총 EQD2 = EBRT(처방 균일) + 완료 BT + 이번 값 × 남은 fx. 완료 fraction에 값이 없으면 이번 값으로 대신한다 */
+  /** Total EQD2 = EBRT (uniform prescription) + completed BT + this value × remaining fx. If a completed fraction has no value, this value is used instead */
   const total = (cur: number | null | undefined, ab: number, done: (r: any) => number | undefined) =>
     cur == null ? null : ebrtEqd2(ab) + (o.delivered || []).reduce((a: number, r: any) => a + eqd2(done(r) ?? cur, ab), 0) + nRem * eqd2(cur, ab)
   const M = (k: string, s: string, m: string) => w?.plans[k]?.metrics?.[s]?.[m]
@@ -54,7 +54,7 @@ export function WorkSheet({ d, onClose }: { d: any; onClose: () => void }) {
   const tg = TARGETS.filter((s) => w && has(s)), oa = OARS.filter((s) => w && has(s))
   const pointNames: string[] = w ? Object.keys(w.plans.initial.points || {}) : []
   const pointAb = (n: string) => (/^(a[ _-]?[rl]?|[rl][ _-]?a|(point|pt) ?a.*)$/i.test(n.trim()) ? 10 : 3)
-  // 가드가 쓰는 기준점 (Point A 평균, 직장-질 기준점)
+  // Reference points used by the guard (Point A mean, recto-vaginal reference point)
   const guardOf = (k: string) => (k === "initial" ? d.initial.guard : k === "proposed" ? d.plan?.proposed?.guard : Store.editedGuard?.guard)
   const guardPoints = (d.initial.guard.rows || []).filter((r: any) => r.metric === "point_Gy")
 
@@ -66,7 +66,7 @@ export function WorkSheet({ d, onClose }: { d: any; onClose: () => void }) {
     win.document.close(); win.focus(); setTimeout(() => win.print(), 600)
   }
 
-  /** 지표 하나를 계획별 줄로 그린다 */
+  /** Draw one metric as one row per plan */
   const group = (label: ReactNode, cols: string[], cell: (k: string, s: string) => ReactNode, extra?: ReactNode) => <Fragment>
     {keys.map((k, i) => <tr key={k}>
       {i === 0 && <td className={cn(td, "bg-muted/50 text-left font-medium")} rowSpan={keys.length + (extra ? 2 : 0)}>{label}</td>}

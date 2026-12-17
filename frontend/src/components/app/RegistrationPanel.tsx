@@ -1,4 +1,4 @@
-// 정합 평가: 자동 정합(BT CT ↔ EBRT CT)을 눈으로 확인하고, 필요하면 강체 이동·회전을 손으로 더해 저장한다.
+// Registration review: visually check the automatic registration (BT CT ↔ EBRT CT) and, if needed, add a rigid translation/rotation by hand and save it.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Check as CheckIcon, Minus, Plus, RotateCcw, Save, Trash2 } from "lucide-react"
@@ -15,7 +15,7 @@ const isZero = (p: Params) => [...p.t, ...p.r].every((v) => Math.abs(v) < 1e-6)
 const WINDOWS: Record<string, [number, number, string]> = { soft: [40, 400, "연부조직"], bone: [400, 1800, "뼈"] }
 const MODES: [string, string][] = [["blend", "섞기"], ["checker", "바둑판"], ["color", "색 구분"], ["bt", "BT CT만"], ["ebrt", "EBRT CT만"]]
 const REVIEW: Record<string, [string, string]> = { approved: ["자동 승인", "pass"], manual: ["수동 정합", "busy"] }
-// TG-132가 권하는 허용 수준 (윤곽·복셀 크기 수준): DSC 약 0.8 이상, 평균 표면거리 약 3 mm 이내
+// Tolerance levels recommended by TG-132 (on the order of contour/voxel size): DSC of about 0.8 or more, mean surface distance within about 3 mm
 const DSC_OK = 0.8, MDA_OK = 3
 
 function ReviewPill({ status }: { status?: string | null }) {
@@ -23,11 +23,11 @@ function ReviewPill({ status }: { status?: string | null }) {
   return r ? <Pill tone={r[1]} className={status === "manual" ? "animate-none" : ""}>{r[0]}</Pill> : <Pill tone="pass_with_warnings">미확인</Pill>
 }
 
-/** 한 단면. BT CT와 EBRT CT를 겹쳐 그린다. 끌면 EBRT 영상이 그 면 안에서 움직이고, 누르면 그 점으로 십자선이 옮겨 간다. */
+/** A single plane. Draws the BT CT and EBRT CT overlaid. Dragging moves the EBRT image within that plane; clicking moves the crosshair to that point. */
 function Slice({ title, bt, eb, nu, nv, aspect, widthMm, flip, mode, alpha, win, cross, shift, onDrag, onWL, onPick, onWheel }: {
   title: string; bt: Int16Array | null; eb: Int16Array | null; nu: number; nv: number; aspect: number; widthMm: number; flip: boolean
   mode: string; alpha: number; win: [number, number]; cross: [number, number]
-  shift: [number, number]            // 서버 응답을 기다리는 동안 EBRT 영상을 미리 옮겨 그리는 양 (화소)
+  shift: [number, number]            // amount (pixels) by which the EBRT image is drawn pre-shifted while waiting for the server response
   onWL: (dLevel: number, dWidth: number) => void
   onDrag: (du_mm: number, dv_mm: number) => void; onPick: (fu: number, fv: number) => void; onWheel: (d: number) => void
 }) {
@@ -47,7 +47,7 @@ function Slice({ title, bt, eb, nu, nv, aspect, widthMm, flip, mode, alpha, win,
         const ue = u - su
         const a = lv(bt[row + u]), b = rowE < 0 || ue < 0 || ue >= nu ? 0 : lv(eb[rowE + ue])
         let r: number, gg: number, bl: number
-        if (mode === "color") { r = b; gg = a; bl = b }                       // BT 초록, EBRT 자홍: 맞으면 회색
+        if (mode === "color") { r = b; gg = a; bl = b }                       // BT green, EBRT magenta: grey where they match
         else {
           const x = mode === "bt" ? a : mode === "ebrt" ? b : mode === "checker" ? (((u / B) | 0) + ((w / B) | 0)) % 2 ? b : a : (1 - alpha) * a + alpha * b
           r = gg = bl = x
@@ -57,14 +57,14 @@ function Slice({ title, bt, eb, nu, nv, aspect, widthMm, flip, mode, alpha, win,
     }
     g.putImageData(im, 0, 0)
   }, [bt, eb, nu, nv, flip, mode, alpha, win, su, sv])
-  useEffect(() => {   // 휠로 슬라이스 넘기기 (페이지가 같이 밀리지 않게 passive: false)
+  useEffect(() => {   // scroll through slices with the wheel (passive: false so the page does not scroll along)
     const c = cv.current; if (!c) return
     const h = (e: WheelEvent) => { e.preventDefault(); onWheel(e.deltaY > 0 ? -1 : 1) }
     c.addEventListener("wheel", h, { passive: false }); return () => c.removeEventListener("wheel", h)
   }, [onWheel])
   return <figure className="min-w-0">
     <figcaption className="mb-1.5 flex items-center justify-between text-[0.85rem] text-muted-foreground"><span className="font-medium text-foreground">{title}</span></figcaption>
-    {/* 세 단면 모두 같은 크기의 정사각 칸. 영상은 그 안에 비율을 지켜 가운데에 놓는다 */}
+    {/* All three planes get square cells of the same size. The image is centred inside, keeping its aspect ratio */}
     <div className="flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-black">
     <div className="relative" style={{ aspectRatio: String(aspect), ...(aspect >= 1 ? { width: "100%" } : { height: "100%" }) }}>
       <canvas ref={cv} className="absolute inset-0 size-full cursor-move touch-none select-none"
@@ -75,10 +75,10 @@ function Slice({ title, bt, eb, nu, nv, aspect, widthMm, flip, mode, alpha, win,
           const dx = e.clientX - d.x, dy = e.clientY - d.y
           if (!d.moved && Math.hypot(dx, dy) < 3) return
           d.moved = true; d.x = e.clientX; d.y = e.clientY
-          const mm = d.wl ? 1 : widthMm / e.currentTarget.getBoundingClientRect().width      // 화면 1 px = 몇 mm (가로·세로 같다)
+          const mm = d.wl ? 1 : widthMm / e.currentTarget.getBoundingClientRect().width      // how many mm one screen px is (same horizontally and vertically)
           const A = acc.current, wl = d.wl
           A.x += dx * mm; A.y += dy * mm
-          if (!A.raf) A.raf = requestAnimationFrame(() => {       // 한 화면 갱신에 한 번만 반영한다
+          if (!A.raf) A.raf = requestAnimationFrame(() => {       // apply only once per screen refresh
             const { x, y } = A; A.x = A.y = A.raf = 0
             if (wl) cb.current.onWL(-y * 2, x * 4); else cb.current.onDrag(x, y)
           })
@@ -112,7 +112,7 @@ function Stepper({ label, hint, value, step, unit, onChange }: { label: string; 
   </div>
 }
 
-/** 정합 평가 지표. 지금 계산에 쓰고 있는(저장된) 정합의 값이다. */
+/** Registration evaluation metrics. These are the values of the (saved) registration currently used for calculation. */
 function Metrics({ m, error }: { m: any; error: string }) {
   const th = "bg-muted px-2 py-1.5 text-right font-medium text-muted-foreground first:text-left", td = "px-2 py-1.5 text-right whitespace-nowrap tabular-nums first:text-left"
   const good = "text-emerald-600 dark:text-emerald-400", warn = "text-amber-600 dark:text-amber-400"
@@ -168,13 +168,13 @@ export function RegistrationPanel({ onOpen }: { onOpen: (c: string, fx: number) 
     } catch (e: any) { setErr(e.message) }
   }, [base])
   useEffect(() => { setInfo(null); setBuf(null); sent.current = ""; setMetrics(null); setMErr(""); setMsg(""); load() }, [load])
-  // 다시 계산하는 동안에는 끝날 때까지 주기적으로 확인한다
+  // while recomputing, poll periodically until it finishes
   useEffect(() => { if (!info?.busy) return; const t = setInterval(() => load(true), 3000); return () => clearInterval(t) }, [info?.busy, load])
 
   const meta = info?.meta
   useEffect(() => {
     if (!meta || info?.busy) return
-    // 끄는 동안에도 계속 받아 온다: 한 번에 한 요청만 보내고, 끝나면 그사이의 마지막 값으로 바로 다시 보낸다
+    // Keep fetching while dragging: send only one request at a time and, when it finishes, immediately resend with the latest value from the meantime
     want.current = { base, p, idx }
     const pump = () => {
       const w = want.current
@@ -203,7 +203,7 @@ export function RegistrationPanel({ onOpen }: { onOpen: (c: string, fx: number) 
     setSaving(false)
   }
 
-  // 단면 배열 나누기 (서버 순서: BT ax·co·sa, EBRT ax·co·sa)
+  // split the plane arrays (server order: BT ax·co·sa, EBRT ax·co·sa)
   const planes = useMemo(() => {
     if (!meta) return null
     const [nz, ny, nx] = meta.shape, f = meta.factor, [sx, sy, sz] = meta.spacing
@@ -220,7 +220,7 @@ export function RegistrationPanel({ onOpen }: { onOpen: (c: string, fx: number) 
     }
     return out
   }, [meta, buf])
-  // 받아 둔 영상과 지금 값의 차이만큼 EBRT 영상을 미리 옮겨 그린다 (이동만. 회전이나 슬라이스가 다르면 새 영상을 기다린다)
+  // Draw the EBRT image pre-shifted by the difference between the fetched image and the current values (translation only; if rotation or slice differs, wait for the new image)
   const shifts = useMemo(() => {
     const z: Record<Plane, [number, number]> = { ax: [0, 0], co: [0, 0], sa: [0, 0] }
     if (!meta || !buf || buf.p.r.some((v, n) => v !== p.r[n]) || buf.idx.k !== idx.k || buf.idx.j !== idx.j || buf.idx.i !== idx.i) return z
@@ -234,7 +234,7 @@ export function RegistrationPanel({ onOpen }: { onOpen: (c: string, fx: number) 
   const selCase = cases.find((c) => c.id === sel?.c), selFx = selCase?.fractions.find((f: any) => f.fx === sel?.fx)
 
   return <div className="flex min-h-0 flex-1 gap-3 max-xl:flex-col max-xl:overflow-auto">
-    {/* 케이스 */}
+    {/* Case */}
     <aside className="panel flex w-[clamp(15rem,14vw,20rem)] shrink-0 flex-col p-4 max-xl:w-full">
       <h1 className="text-lg font-semibold tracking-tight">정합 평가</h1>
       <p className="mt-1 text-[0.8rem] leading-relaxed text-muted-foreground">자동 정합을 확인하고, 어긋나 있으면 손으로 맞춰 저장합니다.</p>
@@ -248,7 +248,7 @@ export function RegistrationPanel({ onOpen }: { onOpen: (c: string, fx: number) 
       </div>
     </aside>
 
-    {/* 영상 */}
+    {/* Images */}
     <section className="panel flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="inline-flex rounded-lg bg-muted p-1">{MODES.map(([k, t]) => <button key={k} onClick={() => setMode(k)}
@@ -290,7 +290,7 @@ export function RegistrationPanel({ onOpen }: { onOpen: (c: string, fx: number) 
       </>}
     </section>
 
-    {/* 조정·지표·저장 */}
+    {/* Adjustment, metrics, save */}
     <aside className="w-[clamp(26rem,27vw,40rem)] shrink-0 space-y-3 overflow-auto max-xl:w-full max-xl:overflow-visible">
       <section className="panel px-5 py-4">
         <div className="flex items-start justify-between gap-2">

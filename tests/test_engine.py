@@ -1,6 +1,6 @@
-"""Phase 1 단위 테스트 — 외부 데이터 없이 물리/수학적 정합성만 검증.
+"""Phase 1 unit tests — verify only physical/mathematical consistency, without external data.
 
-실행:  python -m unittest discover -s tests -v
+Run:  python -m unittest discover -s tests -v
 """
 
 from __future__ import annotations
@@ -21,32 +21,32 @@ from brachyplan.io.struct_to_mask import rasterize_polygon  # noqa: E402
 
 
 class TestGeometryFunction(unittest.TestCase):
-    """G_L(r, theta)의 해석적 성질 검증."""
+    """Verify analytic properties of G_L(r, theta)."""
 
     L = 0.36
 
     def test_transverse_reference(self):
-        """G_L(1cm, 90deg)는 해석해 beta/(L*r*sin) 와 일치해야 한다."""
+        """G_L(1cm, 90deg) must match the analytic solution beta/(L*r*sin)."""
         r, th = 1.0, np.pi / 2
         got = float(geometry_function(np.array(r), np.array(th), self.L))
-        beta = 2 * np.arctan2(self.L / 2, r)  # 대칭이므로
+        beta = 2 * np.arctan2(self.L / 2, r)  # by symmetry
         expected = beta / (self.L * r)
         self.assertAlmostEqual(got, expected, places=10)
 
     def test_point_source_limit(self):
-        """r >> L 에서 G_L -> 1/r^2 로 수렴해야 한다."""
+        """For r >> L, G_L must converge to 1/r^2."""
         for r in [5.0, 10.0, 20.0]:
             got = float(geometry_function(np.array(r), np.array(np.pi / 2), self.L))
             self.assertAlmostEqual(got, 1.0 / r**2, delta=1e-4 / r**2 * 10)
 
     def test_axial_formula(self):
-        """theta=0 에서 1/(r^2 - L^2/4)."""
+        """At theta=0, 1/(r^2 - L^2/4)."""
         r = 2.0
         got = float(geometry_function(np.array(r), np.array(0.0), self.L))
         self.assertAlmostEqual(got, 1.0 / (r**2 - self.L**2 / 4), places=10)
 
     def test_symmetry(self):
-        """theta 와 180-theta 는 선형 선원에서 동일 (기하학적 대칭)."""
+        """theta and 180-theta are identical for a line source (geometric symmetry)."""
         r = 3.0
         for th_deg in [10, 30, 60, 89]:
             a = float(geometry_function(np.array(r), np.array(np.radians(th_deg)), self.L))
@@ -54,7 +54,7 @@ class TestGeometryFunction(unittest.TestCase):
             self.assertAlmostEqual(a, b, places=10)
 
     def test_continuity_near_axis(self):
-        """theta -> 0 극한에서 일반식과 축상식이 이어져야 한다 (발산/불연속 없음)."""
+        """In the limit theta -> 0 the general and on-axis formulas must join up (no divergence/discontinuity)."""
         r = 2.0
         vals = [
             float(geometry_function(np.array(r), np.array(np.radians(t)), self.L))
@@ -70,14 +70,14 @@ class TestSourceData(unittest.TestCase):
         cls.src = SourceData.load("ir192_mHDR_v2_clrp")
 
     def test_g_at_reference(self):
-        """g_L(1 cm) = 1 (정의)."""
+        """g_L(1 cm) = 1 (by definition)."""
         self.assertAlmostEqual(float(self.src.g_L(1.0)), 1.0, places=3)
 
     def test_g_scatter_buildup_peak(self):
-        """Ir-192 g_L(r)은 산란 축적으로 r ~ 3-4 cm에서 최댓값(약 1.01)을 갖는다.
+        """Ir-192 g_L(r) has its maximum (about 1.01) at r ~ 3-4 cm due to scatter build-up.
 
-        (저에너지 선원과 달리 고에너지 Ir-192는 1 cm 이후 바로 감소하지 않는다.
-         AAPM Report 229 / HEBD의 잘 알려진 특성.)
+        (Unlike low-energy sources, high-energy Ir-192 does not fall off right after 1 cm.
+         A well-known property from AAPM Report 229 / HEBD.)
         """
         r = np.linspace(0.2, 20.0, 2000)
         g = self.src.g_L(r)
@@ -86,27 +86,27 @@ class TestSourceData(unittest.TestCase):
         self.assertAlmostEqual(float(np.max(g)), 1.011, delta=0.005)
 
     def test_g_monotonic_beyond_peak(self):
-        """최댓값 이후(r >= 5 cm)에는 단조 감소해야 한다."""
+        """Beyond the maximum (r >= 5 cm) it must decrease monotonically."""
         r = np.linspace(5.0, 20.0, 300)
         self.assertTrue(np.all(np.diff(self.src.g_L(r)) < 0))
 
     def test_g_attenuation_at_20cm(self):
-        """20 cm에서 g_L 은 0.65~0.75 수준 (조직 감쇠)."""
+        """At 20 cm g_L is at the 0.65~0.75 level (tissue attenuation)."""
         self.assertTrue(0.65 < float(self.src.g_L(20.0)) < 0.75)
 
     def test_g_clamped_outside(self):
-        """피팅 범위 밖은 경계값 고정 (발산 금지)."""
+        """Outside the fit range the boundary value is held (no divergence)."""
         self.assertEqual(float(self.src.g_L(0.01)), float(self.src.g_L(0.20)))
         self.assertEqual(float(self.src.g_L(100.0)), float(self.src.g_L(20.0)))
         self.assertTrue(np.isfinite(self.src.g_L(np.array([1e-6, 1e6]))).all())
 
     def test_F_at_90deg(self):
-        """F(r, 90deg) = 1 (정의) — 표에 있는 모든 r에서."""
+        """F(r, 90deg) = 1 (by definition) — at every r in the table."""
         for r in [0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]:
             self.assertAlmostEqual(float(self.src.F(r, 90.0)), 1.0, places=6)
 
     def test_F_interpolation_bounds(self):
-        """보간값은 항상 (0, 1.1] 범위."""
+        """Interpolated values are always in the range (0, 1.1]."""
         r = np.random.uniform(0.1, 25.0, 500)
         th = np.random.uniform(-360.0, 360.0, 500)
         f = self.src.F(r, th)
@@ -114,14 +114,14 @@ class TestSourceData(unittest.TestCase):
         self.assertTrue(np.all(f <= 1.01))
 
     def test_F_theta_folding(self):
-        """theta 와 -theta, theta+360 은 같아야 한다."""
+        """theta, -theta and theta+360 must give the same value."""
         for th in [30.0, 120.0, 175.0]:
             a = float(self.src.F(2.0, th))
             self.assertAlmostEqual(a, float(self.src.F(2.0, -th)), places=10)
             self.assertAlmostEqual(a, float(self.src.F(2.0, th + 360.0)), places=10)
 
     def test_F_exact_at_nodes(self):
-        """표의 격자점에서는 보간 없이 원값이 나와야 한다."""
+        """At the table grid points the original value must come out without interpolation."""
         self.assertAlmostEqual(float(self.src.F(1.00, 0.0)), 0.630, places=6)
         self.assertAlmostEqual(float(self.src.F(5.00, 30.0)), 0.919, places=6)
         self.assertAlmostEqual(float(self.src.F(20.00, 180.0)), 0.830, places=6)
@@ -140,10 +140,10 @@ class TestTG43Calculator(unittest.TestCase):
         cls.calc = TG43Calculator(SourceData.load("ir192_mHDR_v2_clrp"))
 
     def test_reference_point_gives_lambda(self):
-        """(1 cm, 90deg)에서 선량률 = Lambda 여야 한다 (G/G0=1, g=1, F=1)."""
+        """At (1 cm, 90deg) the dose rate must equal Lambda (G/G0=1, g=1, F=1)."""
         dwell_pos = np.array([0.0, 0.0, 0.0])
         axis = np.array([0.0, 0.0, 1.0])
-        point = np.array([[10.0, 0.0, 0.0]])  # 1 cm 옆 (transverse)
+        point = np.array([[10.0, 0.0, 0.0]])  # 1 cm to the side (transverse)
         rate = float(self.calc.dose_rate_per_U(point, dwell_pos, axis)[0])
         self.assertAlmostEqual(rate, self.calc.src.dose_rate_constant, places=3)
 
@@ -162,7 +162,7 @@ class TestTG43Calculator(unittest.TestCase):
         self.assertAlmostEqual(float(d2[0] / d1[0]), 2.0, places=10)
 
     def test_superposition(self):
-        """여러 dwell의 선량은 단순 합이어야 한다."""
+        """The dose from several dwells must be a simple sum."""
         axis = np.array([0.0, 0.0, 1.0])
         a = _FakeDwell([0, 0, 0], 10.0, axis)
         b = _FakeDwell([0, 0, 5], 7.0, axis)
@@ -173,7 +173,7 @@ class TestTG43Calculator(unittest.TestCase):
         self.assertAlmostEqual(float(dab[0]), float(da[0] + db[0]), places=12)
 
     def test_units_sanity(self):
-        """40000 U 선원이 1 cm 지점에 100초 조사 -> 약 12.3 Gy.
+        """A 40000 U source irradiating a point at 1 cm for 100 s -> about 12.3 Gy.
 
         D = S_K*Lambda*t = 40000 * 1.109 cGy/h * (100/3600) h = 1232 cGy
         """
@@ -184,7 +184,7 @@ class TestTG43Calculator(unittest.TestCase):
         self.assertAlmostEqual(d, expected, places=2)
 
     def test_inverse_square_far_field(self):
-        """먼 거리에서 선량은 1/r^2 에 가깝게 (산란 감쇠 g_L 만큼 편차)."""
+        """At large distances the dose is close to 1/r^2 (deviating by the scatter/attenuation g_L)."""
         pos, axis = np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0])
         p1 = self.calc.dose_rate_per_U(np.array([[50.0, 0, 0]]), pos, axis)[0]
         p2 = self.calc.dose_rate_per_U(np.array([[100.0, 0, 0]]), pos, axis)[0]
@@ -195,7 +195,7 @@ class TestTG43Calculator(unittest.TestCase):
 
 class TestKernel(unittest.TestCase):
     def test_kernel_reproduces_direct_dose(self):
-        """A^T . t 가 직접 계산과 일치해야 한다 (Phase 2 최적화의 전제)."""
+        """A^T . t must match the direct calculation (premise of the Phase 2 optimization)."""
         calc = TG43Calculator(SourceData.load("ir192_mHDR_v2_clrp"))
         axis = np.array([0.0, 0.0, 1.0])
         dwells = [
@@ -214,15 +214,15 @@ class TestKernel(unittest.TestCase):
 
 class TestRasterize(unittest.TestCase):
     def test_square_area(self):
-        """10x10 mm 정사각형을 1 mm 격자에 래스터화하면 면적이 ~100 mm^2."""
+        """Rasterizing a 10x10 mm square on a 1 mm grid gives an area of ~100 mm^2."""
         poly = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], dtype=float)
         x = np.arange(-5, 16, 1.0)
         y = np.arange(-5, 16, 1.0)
         m = rasterize_polygon(poly, x, y)
-        self.assertAlmostEqual(m.sum() * 1.0, 100.0, delta=21.0)  # 경계 효과 허용
+        self.assertAlmostEqual(m.sum() * 1.0, 100.0, delta=21.0)  # allow for edge effects
 
     def test_circle_area(self):
-        """반지름 20 mm 원 → pi*r^2 에 0.5 mm 격자로 1% 이내."""
+        """Circle of radius 20 mm → within 1% of pi*r^2 on a 0.5 mm grid."""
         t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
         poly = np.stack([20 * np.cos(t), 20 * np.sin(t)], axis=1)
         h = 0.5
@@ -232,7 +232,7 @@ class TestRasterize(unittest.TestCase):
         self.assertAlmostEqual(area / (np.pi * 400), 1.0, delta=0.01)
 
     def test_hole_via_xor(self):
-        """바깥 사각형 XOR 안쪽 사각형 = 도넛."""
+        """Outer square XOR inner square = donut."""
         outer = np.array([[0, 0], [20, 0], [20, 20], [0, 20]], dtype=float)
         inner = np.array([[5, 5], [15, 5], [15, 15], [5, 15]], dtype=float)
         h = 0.5
@@ -250,33 +250,33 @@ class TestRasterize(unittest.TestCase):
 
 class TestDVH(unittest.TestCase):
     def setUp(self):
-        # 1000 복셀, 선량 0.1 ~ 100.0 Gy 균등, 복셀 부피 0.001 cc -> 총 1 cc
+        # 1000 voxels, dose uniform over 0.1 ~ 100.0 Gy, voxel volume 0.001 cc -> 1 cc in total
         self.dvh = DVH("test", np.linspace(0.1, 100.0, 1000), 0.001)
 
     def test_volume(self):
         self.assertAlmostEqual(self.dvh.volume_cm3, 1.0, places=9)
 
     def test_D90_is_10th_percentile_from_top(self):
-        """상위 90% 가 받는 최소 선량 ≈ 10 번째 백분위수."""
+        """Minimum dose received by the top 90% ≈ 10th percentile."""
         self.assertAlmostEqual(self.dvh.D_percent(90), 10.0, delta=0.2)
 
     def test_D100_equals_min(self):
         self.assertAlmostEqual(self.dvh.D_percent(100), self.dvh.min, places=9)
 
     def test_Dcc_ordering(self):
-        """D0.1cc >= D1cc >= D2cc (좁은 부피일수록 높은 선량)."""
+        """D0.1cc >= D1cc >= D2cc (the smaller the volume, the higher the dose)."""
         self.assertGreaterEqual(self.dvh.D_cc(0.1), self.dvh.D_cc(1.0))
 
     def test_Dcc_larger_than_volume(self):
-        """구조물보다 큰 부피를 요구하면 최소선량을 반환."""
+        """Requesting a volume larger than the structure returns the minimum dose."""
         self.assertAlmostEqual(self.dvh.D_cc(999.0), self.dvh.min, places=9)
 
     def test_V_dose(self):
-        """50 Gy 이상 받는 부피 ≈ 50%."""
+        """Volume receiving 50 Gy or more ≈ 50%."""
         self.assertAlmostEqual(self.dvh.V_dose(50.0), 50.0, delta=0.2)
 
     def test_V_percent_of_prescription(self):
-        """처방 20 Gy 기준 V150 = 30 Gy 이상 부피 ≈ 70%."""
+        """With a 20 Gy prescription, V150 = volume receiving 30 Gy or more ≈ 70%."""
         self.assertAlmostEqual(self.dvh.V_percent_of(20.0, 150), 70.0, delta=0.2)
 
     def test_cumulative_monotonic(self):
@@ -291,15 +291,15 @@ class TestDVH(unittest.TestCase):
 
 
 class TestObliqueGrid(unittest.TestCase):
-    """oblique(기울어진) 컨투어 평면 지원 검증.
+    """Verify support for oblique (tilted) contour planes.
 
-    자궁경부 브라키의 para-transverse MR 컨투어를 축방향 그리드로 처리하면
-    부피가 크게 틀린다. 이 문제가 재발하지 않도록 잠근다.
+    Processing the para-transverse MR contours of cervical brachytherapy on an axial grid
+    gets the volumes badly wrong. Locked in so that this problem does not recur.
     """
 
     @staticmethod
     def _rot(axis, deg):
-        """Rodrigues 회전행렬."""
+        """Rodrigues rotation matrix."""
         a = np.asarray(axis, float)
         a = a / np.linalg.norm(a)
         t = np.radians(deg)
@@ -313,7 +313,7 @@ class TestObliqueGrid(unittest.TestCase):
         pts = g.points()
         local = g.to_local(pts)
         x, y, z = g.local_axes()
-        # 국소 좌표는 정확히 격자축 위에 있어야 한다
+        # Local coordinates must lie exactly on the grid axes
         np.testing.assert_allclose(np.unique(np.round(local[:, 0], 9)), np.round(x, 9))
         np.testing.assert_allclose(np.unique(np.round(local[:, 2], 9)), np.round(z, 9))
 
@@ -323,7 +323,7 @@ class TestObliqueGrid(unittest.TestCase):
                      rotation=np.array([[1.0, 0, 0], [0, 2.0, 0], [0, 0, 1.0]]))
 
     def test_contour_frame_recovers_tilt(self):
-        """기울어진 평면 위의 합성 컨투어에서 법선을 복원해야 한다."""
+        """The normal must be recovered from a synthetic contour on a tilted plane."""
         from brachyplan.io.struct_to_mask import _orthonormal_basis
         R_true = self._rot([0.3, -0.8, 0.0], 12.0)
         w_true = R_true[2] if R_true[2][2] > 0 else -R_true[2]
@@ -332,10 +332,10 @@ class TestObliqueGrid(unittest.TestCase):
         np.testing.assert_allclose(basis[2], w_true / np.linalg.norm(w_true), atol=1e-12)
 
     def test_oblique_cylinder_volume(self):
-        """기울어진 원기둥: 평면 정렬 그리드는 정확, 축방향 그리드는 부정확."""
+        """Tilted cylinder: the plane-aligned grid is accurate, the axial grid is not."""
         from brachyplan.io.struct_to_mask import rasterize_polygon
 
-        R = self._rot([1.0, 0.0, 0.0], 20.0)   # x축 기준 20도
+        R = self._rot([1.0, 0.0, 0.0], 20.0)   # 20 degrees about the x axis
         radius, n_planes, dz = 20.0, 21, 2.0
         t = np.linspace(0, 2 * np.pi, 200, endpoint=False)
         circle = np.stack([radius * np.cos(t), radius * np.sin(t)], axis=1)
@@ -345,13 +345,13 @@ class TestObliqueGrid(unittest.TestCase):
         xs = np.arange(-30, 30, h)
         ys = np.arange(-30, 30, h)
 
-        # (a) 평면 좌표계에서 래스터화 → 정확해야 한다
+        # (a) Rasterize in the plane coordinate system → must be accurate
         area = rasterize_polygon(circle, xs, ys).sum() * h * h
         vol_aligned = area * n_planes * dz / 1000.0
         self.assertAlmostEqual(vol_aligned / true_vol, 1.0, delta=0.01)
 
-        # (b) 같은 컨투어를 환자좌표로 되돌린 뒤 z=const 평면으로 잘못 묶으면
-        #     평면이 z축에 대해 기울어져 컨투어 내부 z 변동이 생긴다
+        # (b) If the same contours are put back into patient coordinates and wrongly grouped into z=const planes,
+        #     the planes are tilted relative to the z axis, so z varies within a contour
         pts3d = np.column_stack([circle, np.zeros(len(circle))]) @ R
         z_span = float(np.ptp(pts3d[:, 2]))
         self.assertGreater(z_span, 10.0,
@@ -364,11 +364,11 @@ class TestDoseGrid(unittest.TestCase):
                      spacing=np.array([2.0, 2.0, 3.0]), shape=(4, 5, 6))
         pts = g.points()
         self.assertEqual(pts.shape, (4 * 5 * 6, 3))
-        # C-order (z, y, x): 첫 6개는 z=0, y=0, x=0..5
+        # C-order (z, y, x): the first 6 are z=0, y=0, x=0..5
         np.testing.assert_allclose(pts[:6, 0], np.arange(6) * 2.0)
         np.testing.assert_allclose(pts[:6, 1], 0.0)
         np.testing.assert_allclose(pts[:6, 2], 0.0)
-        # 마지막 점
+        # last point
         np.testing.assert_allclose(pts[-1], [5 * 2.0, 4 * 2.0, 3 * 3.0])
 
     def test_voxel_volume(self):

@@ -28,7 +28,7 @@ export function NavRail({ page, onPage }: { page: Page; onPage: (p: Page) => voi
   </nav>
 }
 
-/** 주기적으로 다시 읽는 조회. every가 0이면 처음 한 번과 "새로 고침"에서만 읽는다. */
+/** Query that is re-read periodically. If every is 0, it is read only on first load and on "Refresh". */
 function useReport(path: string, every = 0) {
   const [data, setData] = useState<any>(null), [error, setError] = useState(""), [loading, setLoading] = useState(false)
   const load = useCallback(async () => {
@@ -255,8 +255,8 @@ export function SystemPage() {
   </div>
 }
 
-// ---------------------------------------------------------------- LLM 모델 비교
-/** 가드 통과 수를 막대로: 파랑 = 모델 제안이 반영된 통과, 회색 = 모델 없이 통과 */
+// ---------------------------------------------------------------- LLM model comparison
+/** Guard pass count as a bar: blue = passes that reflect the model's proposal, gray = passes without the model */
 function PassBar({ x }: { x: any }) {
   const runs = x.runs || 1, driven = Math.min(x.model_driven ?? 0, x.passed), rest = x.passed - driven
   return <span className="inline-flex items-center justify-end gap-2" title={`통과 ${x.passed} / ${x.runs} (모델 제안 반영 ${driven}, 모델 없이 ${rest})`}>

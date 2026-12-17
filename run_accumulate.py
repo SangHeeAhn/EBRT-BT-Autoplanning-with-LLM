@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""누적 EQD2 파이프라인 (연구 2단계) — LLM 없이 동작한다.
+"""Cumulative EQD2 pipeline (research stage 2) — runs without an LLM.
 
-한 BT fraction의 초기 계획에 대해
-  1) 표준 합산(처방 균일 가정)으로 가드 판정
-  2) 환자별 EBRT DVH 합산과의 차이
-  3) DIR voxel 누적과 정합 불확실성 범위, 정합 검증 지표
-를 계산해 화면과 output/<case>/fx<k>_accumulation.json 에 남긴다.
+For the initial plan of one BT fraction it computes
+  1) the guard verdict with the standard summation (uniform prescription assumption)
+  2) the difference from the per-patient EBRT DVH summation
+  3) DIR voxel accumulation with the registration uncertainty range, and registration validation metrics
+and writes them to the screen and to output/<case>/fx<k>_accumulation.json.
 
     python run_accumulate.py --case data/SYN001 --fraction 2
 """
@@ -28,7 +28,7 @@ from ebrtbt.config import load_config  # noqa: E402
 
 
 def comparison_table(report) -> str:
-    """세 합산 방식을 나란히 놓는다 (단위 EQD2 Gy)."""
+    """Put the three summation methods side by side (unit: EQD2 Gy)."""
     vox = (report.reference.get("voxel") or {}).get("metrics_eqd2", {})
     lines = [f"{'지표':<18}{'(1)균일':>9}{'(2)환자DVH':>11}{'(3)voxel':>10}{'voxel 범위':>16}{'(3)-(1)':>9}",
              "-" * 78]

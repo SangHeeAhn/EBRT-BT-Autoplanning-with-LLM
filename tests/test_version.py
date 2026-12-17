@@ -1,4 +1,4 @@
-"""코드 버전 기록 (ebrtbt/version.py)."""
+"""Code version record (ebrtbt/version.py)."""
 import shutil
 import tempfile
 import unittest
@@ -13,7 +13,7 @@ class CodeVersionTest(unittest.TestCase):
         self.assertEqual(set(v), {"commit", "commit_date", "dirty", "source_hash", "text"})
         self.assertRegex(v["source_hash"], r"^[0-9a-f]{12}$")
         self.assertIn(v["source_hash"], v["text"])
-        if v["commit"] is None:                       # git이 없거나 저장소 밖
+        if v["commit"] is None:                       # git is missing or outside a repository
             self.assertIsNone(v["dirty"])
         else:
             self.assertRegex(v["commit"], r"^[0-9a-f]{12}$")
@@ -27,9 +27,9 @@ class CodeVersionTest(unittest.TestCase):
             f.write_bytes(b"x = 1\ny = 2\n")
             h = version.source_hash(tmp)
             f.write_bytes(b"x = 1\r\ny = 2\r\n")
-            self.assertEqual(version.source_hash(tmp), h)      # 줄바꿈만 다르면 같다
+            self.assertEqual(version.source_hash(tmp), h)      # same if only the line endings differ
             f.write_bytes(b"x = 1\ny = 3\n")
-            self.assertNotEqual(version.source_hash(tmp), h)   # 내용이 다르면 다르다
+            self.assertNotEqual(version.source_hash(tmp), h)   # different if the content differs
         finally:
             shutil.rmtree(tmp)
 

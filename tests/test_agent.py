@@ -1,7 +1,7 @@
-"""Phase 3 테스트 — LM Studio 클라이언트, 스코어링, 안전장치, 에이전트 루프.
+"""Phase 3 tests — LM Studio client, scoring, safeguards, agent loop.
 
-실제 LM Studio 없이 **Mock 서버로 HTTP 경로 전체**를 검증한다.
-환자 데이터가 필요한 테스트는 Geneva_Case가 없으면 skip 된다.
+The **entire HTTP path** is verified against a mock server, without a real LM Studio.
+Tests that need patient data are skipped when Geneva_Case is absent.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ class TestJsonParsing(unittest.TestCase):
         self.assertEqual(parse_json_loose(txt), {"a": {"b": {"c": 1}}})
 
     def test_braces_inside_string(self):
-        """문자열 안의 중괄호에 속으면 안 된다."""
+        """Must not be fooled by braces inside strings."""
         txt = 'pre {"note": "값은 {이렇게} 입니다", "n": 2} post'
         self.assertEqual(parse_json_loose(txt)["n"], 2)
 
@@ -76,7 +76,7 @@ class TestJsonParsing(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 class TestLMStudioClient(unittest.TestCase):
-    """Mock 서버로 실제 HTTP 왕복을 검증한다."""
+    """Verify real HTTP round trips against the mock server."""
 
     def test_list_models_and_available(self):
         with MockServer() as srv:
@@ -116,8 +116,8 @@ class TestLMStudioClient(unittest.TestCase):
         with MockServer(mode="sloppy") as srv:
             c = LMStudioClient(base_url=srv.base_url)
             r = c.chat([{"role": "user", "content": "x"}])
-            self.assertIn("```", r.content)          # 펜스가 실제로 들어 있고
-            self.assertIn("adjustments", r.json())   # 그래도 파싱된다
+            self.assertIn("```", r.content)          # the fence is really there
+            self.assertIn("adjustments", r.json())   # and it still parses
 
     def test_unreachable_server_message_is_actionable(self):
         c = LMStudioClient(base_url="http://127.0.0.1:9/v1", retries=0)
@@ -137,9 +137,9 @@ class TestLMStudioClient(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 class TestReasoningModels(unittest.TestCase):
-    """reasoning 모델(Qwen3 등)의 실패 모드 — 실제로 겪은 문제들.
+    """Failure modes of reasoning models (Qwen3 etc.) — problems actually encountered.
 
-    LM Studio 이슈 #1602 / #1773 / #1990 참조.
+    See LM Studio issues #1602 / #1773 / #1990.
     """
 
     PROMPT = [{"role": "user", "content": """## 문제점
@@ -156,7 +156,7 @@ class TestReasoningModels(unittest.TestCase):
         self.assertEqual(strip_think("<think>생각</think>{\"a\":1}"), '{"a":1}')
 
     def test_strip_think_unclosed(self):
-        """닫히지 않은 <think>도 잘라낸다 (토큰 부족으로 잘린 경우)."""
+        """An unclosed <think> is stripped too (when cut off by running out of tokens)."""
         self.assertEqual(strip_think('{"a":1}\n<think>생각하다 잘림'), '{"a":1}')
 
     def test_strip_think_multiple(self):
@@ -172,7 +172,7 @@ class TestReasoningModels(unittest.TestCase):
             self.assertIn("adjustments", r.json())
 
     def test_reasoning_content_recovered(self):
-        """content가 비고 reasoning_content에만 JSON이 있는 경우 (이슈 #1602)."""
+        """content is empty and the JSON is only in reasoning_content (issue #1602)."""
         with MockServer(mode="reasoning") as srv:
             c = LMStudioClient(base_url=srv.base_url)
             r = c.chat(self.PROMPT)
@@ -181,7 +181,7 @@ class TestReasoningModels(unittest.TestCase):
             self.assertEqual(c.n_from_reasoning, 1)
 
     def test_schema_kills_content_but_no_schema_works(self):
-        """json_schema를 주면 빈 응답, 없으면 정상 (이슈 #1773)."""
+        """Empty response when json_schema is given, normal without it (issue #1773)."""
         with MockServer(mode="schema_dead") as srv:
             c = LMStudioClient(base_url=srv.base_url, retries=0)
             with self.assertRaises(EmptyContentError):
@@ -196,10 +196,10 @@ class TestReasoningModels(unittest.TestCase):
             self.assertIn("--no-schema", str(cm.exception))
 
     def test_token_exhaustion_diagnosis(self):
-        """사고 과정이 토큰을 다 쓴 경우 원인과 해결책을 알려야 한다 (이슈 #1990).
+        """When reasoning used up all the tokens, the cause and the fix must be reported (issue #1990).
 
-        잘린 사고 텍스트를 content로 회수해 'JSON 없음'으로 바꿔치기하면
-        정작 중요한 finish_reason 정보가 사라진다 — 그러면 안 된다.
+        Recovering the truncated reasoning text as content and turning it into 'no JSON'
+        loses the finish_reason information that actually matters — that must not happen.
         """
         with MockServer(mode="length") as srv:
             c = LMStudioClient(base_url=srv.base_url, retries=0, max_tokens=6000)
@@ -211,7 +211,7 @@ class TestReasoningModels(unittest.TestCase):
             self.assertIn("6000", msg)
 
     def test_planner_auto_falls_back_to_no_schema(self):
-        """schema가 죽어 있으면 planner가 스스로 스키마 없는 경로로 전환한다."""
+        """If the schema path is dead, the planner switches to the schema-less path on its own."""
         kw = dict(
             score=score_plan({"Bladder": {"D2cm3_Gy": 5.0, "volume_cm3": 300.0}},
                              [Goal("Bladder", "D2cm3_Gy", "max", 4.0, hard=True)]),
@@ -221,10 +221,10 @@ class TestReasoningModels(unittest.TestCase):
         with MockServer(mode="schema_dead") as srv:
             p = Planner(LMStudioClient(base_url=srv.base_url, retries=0), ["Bladder"])
             prop = p.propose(**kw)
-            self.assertEqual(prop.source, "llm")           # 휴리스틱이 아니라 LLM
+            self.assertEqual(prop.source, "llm")           # the LLM, not the heuristic
             self.assertTrue(p.schema_disabled)
             self.assertTrue(any("스키마 없이" in n for n in prop.clipped))
-            # 두 번째 호출부터는 스키마를 아예 시도하지 않는다
+            # From the second call on, the schema is not attempted at all
             n_before = len(srv.requests)
             p.propose(**kw)
             new_reqs = srv.requests[n_before:]
@@ -251,7 +251,7 @@ class TestReasoningModels(unittest.TestCase):
             self.assertEqual(req["reasoning_effort"], "none")
 
     def test_default_max_tokens_is_generous(self):
-        """reasoning 모델을 감당할 수 있어야 한다."""
+        """Must be able to cope with reasoning models."""
         self.assertGreaterEqual(LMStudioClient().max_tokens, 4000)
 
 
@@ -330,7 +330,7 @@ class TestSanitize(unittest.TestCase):
         notes = enforce_no_target_dose_max(p, ("GTV", "HR_CTV", "IR_CTV"))
         self.assertNotIn("dose_max", p["structures"]["HR_CTV"])
         self.assertEqual(p["structures"]["HR_CTV"]["weight_under"], 200.0)
-        self.assertEqual(p["structures"]["Bladder"]["dose_max"], 4.0)  # OAR은 허용
+        self.assertEqual(p["structures"]["Bladder"]["dose_max"], 4.0)  # allowed for OARs
         self.assertTrue(notes)
 
     def test_target_entry_removed_when_empty(self):
@@ -341,7 +341,7 @@ class TestSanitize(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 class TestOvershootGuards(unittest.TestCase):
-    """과도한 변경 방지 — 실제 LLM이 좋은 plan을 무너뜨린 사례에서 나온 장치."""
+    """Guard against excessive changes — a safeguard born from a case where a real LLM wrecked a good plan."""
 
     CUR = {"structures": {
         "Bladder": {"weight_over": 100.0},
@@ -350,7 +350,7 @@ class TestOvershootGuards(unittest.TestCase):
     }}
 
     def test_trust_region_clips_large_decrease(self):
-        p = {"structures": {"Bladder": {"weight_over": 10.0}}}   # 10배 감소 시도
+        p = {"structures": {"Bladder": {"weight_over": 10.0}}}   # attempts a 10x reduction
         notes = apply_trust_region(p, self.CUR, 2.0)
         self.assertEqual(p["structures"]["Bladder"]["weight_over"], 50.0)
         self.assertTrue(notes)
@@ -372,7 +372,7 @@ class TestOvershootGuards(unittest.TestCase):
         self.assertEqual(p["structures"]["Bladder"]["weight_over"], 1.0)
 
     def test_trust_region_ignores_dose_fields(self):
-        """dose_min/dose_max는 가중치가 아니므로 배수 제한 대상이 아니다."""
+        """dose_min/dose_max are not weights, so the factor limit does not apply to them."""
         cur = {"structures": {"HR_CTV": {"dose_min": 5.0}}}
         p = {"structures": {"HR_CTV": {"dose_min": 50.0}}}
         apply_trust_region(p, cur, 2.0)
@@ -380,9 +380,9 @@ class TestOvershootGuards(unittest.TestCase):
 
     def test_limit_count_keeps_largest_changes(self):
         p = {"structures": {
-            "Bladder": {"weight_over": 10.0},     # 10배 감소 (가장 큼)
-            "Rectum": {"weight_over": 11.0},      # 1.1배 (가장 작음)
-            "HR_CTV": {"weight_under": 400.0},    # 4배
+            "Bladder": {"weight_over": 10.0},     # 10x reduction (largest)
+            "Rectum": {"weight_over": 11.0},      # 1.1x (smallest)
+            "HR_CTV": {"weight_under": 400.0},    # 4x
         }}
         notes = limit_adjustment_count(p, self.CUR, 2)
         kept = {n for n in p["structures"]}
@@ -395,7 +395,7 @@ class TestOvershootGuards(unittest.TestCase):
         self.assertEqual(len(p["structures"]), 1)
 
     def test_planner_applies_guards(self):
-        """propose()가 두 장치를 실제로 적용해야 한다."""
+        """propose() must actually apply both safeguards."""
         with MockServer(mode="overshoot") as srv:
             p = Planner(LMStudioClient(base_url=srv.base_url),
                         ["Bladder", "Rectum", "HR_CTV"])
@@ -416,7 +416,7 @@ class TestOvershootGuards(unittest.TestCase):
 
 
 class TestLoadWeights(unittest.TestCase):
-    """최선 상태로 되돌리기 — set_weights는 병합이라 복구에 쓸 수 없다."""
+    """Reverting to the best state — set_weights merges, so it cannot be used for restoring."""
 
     def _problem(self):
         from brachyplan.optim.objectives import (
@@ -468,14 +468,14 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(Goal("X", "D90_Gy", "min", 5.0).sub_score(float("nan")), 0.0)
 
     def test_hard_violation_penalised(self):
-        """필수 목표를 1% 넘기면 부분점수가 크게 깎여야 한다 (실측 문제 재발 방지)."""
+        """Exceeding a hard goal by 1% must cut the partial score sharply (prevents recurrence of an observed problem)."""
         soft = Goal("Bowel", "D2cm3_Gy", "max", 0.384, hard=False)
         hard = Goal("Bowel", "D2cm3_Gy", "max", 0.384, hard=True)
         v = 0.388
         self.assertGreater(soft.sub_score(v), 0.98)
         self.assertAlmostEqual(hard.sub_score(v),
                                soft.sub_score(v) * HARD_VIOLATION_FACTOR)
-        # 충족하면 계수가 적용되지 않는다
+        # When it is met, the factor is not applied
         self.assertEqual(hard.sub_score(0.3), 1.0)
 
     def test_score_plan_aggregation(self):
@@ -503,8 +503,8 @@ class TestScoring(unittest.TestCase):
         metrics = {"A": {"D90_Gy": 4.5}, "B": {"D2cm3_Gy": 5.0}}
         goals = [Goal("A", "D90_Gy", "min", 5.0), Goal("B", "D2cm3_Gy", "max", 4.0)]
         s = score_plan(metrics, goals)
-        self.assertLess(s.results[0].margin_pct, 0)   # 미달
-        self.assertLess(s.results[1].margin_pct, 0)   # 초과
+        self.assertLess(s.results[0].margin_pct, 0)   # shortfall
+        self.assertLess(s.results[1].margin_pct, 0)   # exceeded
         self.assertGreater(score_plan({"A": {"D90_Gy": 6.0}},
                                       [goals[0]]).results[0].margin_pct, 0)
 
@@ -530,8 +530,8 @@ def _step(i, score, hard=False, params=None):
 class TestMemory(unittest.TestCase):
     def test_best_prefers_acceptable(self):
         m = Memory()
-        m.add(_step(1, 99.0, hard=True))     # 점수는 높지만 필수 위반
-        m.add(_step(2, 80.0, hard=False))    # 점수는 낮지만 합격
+        m.add(_step(1, 99.0, hard=True))     # higher score but violates a hard goal
+        m.add(_step(2, 80.0, hard=False))    # lower score but passes
         self.assertEqual(m.best.iteration, 2)
 
     def test_best_falls_back_when_all_violate(self):
@@ -549,9 +549,9 @@ class TestMemory(unittest.TestCase):
     def test_improved(self):
         m = Memory()
         m.add(_step(1, 10.0))
-        self.assertTrue(m.improved())        # 첫 스텝
+        self.assertTrue(m.improved())        # first step
         m.add(_step(2, 10.05))
-        self.assertFalse(m.improved())       # 0.1 미만 개선
+        self.assertFalse(m.improved())       # improvement below 0.1
 
     def test_prompt_text_includes_diff(self):
         m = Memory()
@@ -572,7 +572,7 @@ class TestMemory(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 class TestPlannerFallback(unittest.TestCase):
-    """LLM이 없거나 망가져도 루프가 계속되어야 한다."""
+    """The loop must continue even when the LLM is missing or broken."""
 
     def _score(self):
         metrics = {"Bladder": {"D2cm3_Gy": 5.0, "volume_cm3": 300.0}}
@@ -590,7 +590,7 @@ class TestPlannerFallback(unittest.TestCase):
         self.assertGreater(prop.params["structures"]["Bladder"]["weight_over"], 1.0)
 
     def test_heuristic_scales_with_volume(self):
-        """큰 구조물일수록 가중치를 더 크게 올려야 한다 (mean() 희석 보정)."""
+        """The larger the structure, the more its weight must be raised (compensates for mean() dilution)."""
         p = Planner(None, ["Bladder"])
         kw_small = self._kw(self._score())
         kw_small["metrics"] = {"Bladder": {"D2cm3_Gy": 5.0, "volume_cm3": 30.0}}
@@ -601,7 +601,7 @@ class TestPlannerFallback(unittest.TestCase):
         self.assertGreater(w_big, w_small * 5)
 
     def test_timeout_is_not_retried(self):
-        """시간 초과는 재시도하지 않는다 — 서버 큐에 줄만 서기 때문."""
+        """Timeouts are not retried — a retry would only queue up on the server."""
         from brachyplan.agent.lm_client import LMStudioTimeout
         c = LMStudioClient(base_url="http://127.0.0.1:9/v1", retries=2)
         calls = []
@@ -615,7 +615,7 @@ class TestPlannerFallback(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_llm_disabled_after_consecutive_failures(self):
-        """연속 실패 2회면 이후 propose는 LLM을 부르지 않는다."""
+        """After 2 consecutive failures, propose no longer calls the LLM."""
         from brachyplan.agent.lm_client import LMStudioTimeout
         c = LMStudioClient(base_url="http://127.0.0.1:9/v1", retries=0)
         n = {"calls": 0}
@@ -631,7 +631,7 @@ class TestPlannerFallback(unittest.TestCase):
         self.assertTrue(p.llm_disabled)
         before = n["calls"]
         prop = p.propose(**self._kw(self._score()))
-        self.assertEqual(n["calls"], before)          # 더 이상 호출하지 않음
+        self.assertEqual(n["calls"], before)          # no more calls
         self.assertIn("LLM 비활성", prop.reasoning)
         self.assertTrue(any("연속" in x for x in p.notes))
 
@@ -647,8 +647,8 @@ class TestPlannerFallback(unittest.TestCase):
         with MockServer(mode="broken") as srv:
             p = Planner(LMStudioClient(base_url=srv.base_url), ["Bladder"])
             prop = p.propose(**self._kw(self._score()))
-            # broken 모드는 Bladder/Rectum 조정을 포함하므로 llm 경로가 유지되지만
-            # 잘못된 항목은 모두 걸러져야 한다
+            # The broken mode includes Bladder/Rectum adjustments, so the llm path is kept, but
+            # every invalid item must be filtered out
             self.assertNotIn("BLADDER_TYPO", prop.params.get("structures", {}))
             self.assertTrue(prop.clipped)
 
@@ -672,7 +672,7 @@ class TestAgentLoop(unittest.TestCase):
                       if k in cls.oars}
 
     def _objs(self):
-        """매번 새 목표 객체를 만든다 (set_weights가 제자리에서 수정하므로)."""
+        """Create new objective objects every time (because set_weights modifies in place)."""
         from brachyplan.optim.objectives import StructureObjective, default_objectives
         return (
             default_objectives(self.ctx.prescription_gy, ("HR_CTV",), self.limits,
@@ -708,7 +708,7 @@ class TestAgentLoop(unittest.TestCase):
         self.assertGreater(res.llm_calls, 0)
 
     def test_hostile_llm_never_returns_worse_than_baseline(self):
-        """LLM이 계속 잘못된 제안을 해도 결과가 기준선보다 나빠지면 안 된다."""
+        """Even if the LLM keeps making bad proposals, the result must not end up worse than the baseline."""
         from brachyplan.optim.optimizer import optimize_dwell_times
         base = score_plan(self.ctx.evaluate(optimize_dwell_times(self._problem()).t),
                           self.goals)
@@ -723,16 +723,16 @@ class TestAgentLoop(unittest.TestCase):
         self.assertTrue(np.all(res.t <= pr.t_max + 1e-9))
 
     def test_returned_metrics_match_returned_t(self):
-        """반환된 지표가 반환된 dwell time으로 재계산한 값과 일치해야 한다."""
+        """The returned metrics must match the values recomputed from the returned dwell times."""
         _, res = self._run(None, max_iter=3)
         recomputed = self.ctx.evaluate(res.t)
         self.assertAlmostEqual(recomputed["HR_CTV"]["D90_Gy"],
                                res.metrics["HR_CTV"]["D90_Gy"], places=9)
 
     def test_overshoot_after_success_does_not_lose_best(self):
-        """좋은 plan을 얻은 뒤 LLM이 과도하게 움직여도 결과를 잃지 않는다.
+        """After a good plan is obtained, the result is not lost even if the LLM moves excessively.
 
-        실제 qwen3.6-35b 가 #4에서 99.0을 얻고 #5에서 69.4로 무너뜨린 상황.
+        The situation where the real qwen3.6-35b got 99.0 at #4 and wrecked it to 69.4 at #5.
         """
         with MockServer(mode="overshoot") as srv:
             from brachyplan.agent.loop import run_agent
@@ -747,10 +747,10 @@ class TestAgentLoop(unittest.TestCase):
         self.assertGreater(res.n_reverts, 0, "회귀 복구가 한 번은 일어나야 한다")
 
     def test_no_revert_before_first_acceptable_plan(self):
-        """필수 목표를 한 번도 못 지킨 단계에서는 되돌리지 않는다.
+        """No reverting during a phase in which the hard goals have never been met.
 
-        탐색 중의 하락까지 되돌리면 결정론적 플래너가 교착에 빠지고,
-        하락을 거쳐 도달했을 더 좋은 해를 놓친다 (실측: 99.86 -> 91.22).
+        Reverting even the drops during exploration deadlocks the deterministic planner and
+        misses the better solution it would have reached through the drop (observed: 99.86 -> 91.22).
         """
         from brachyplan.agent.loop import run_agent
         for mode in ("good", "overshoot"):
@@ -771,7 +771,7 @@ class TestAgentLoop(unittest.TestCase):
                         f"{mode}: 첫 합격(#{first_ok}) 이전 #{it}에서 되돌림")
 
     def test_dips_during_exploration_are_allowed(self):
-        """탐색 중 하락이 있어도 최종적으로 최고점에 도달해야 한다."""
+        """Even with drops during exploration, the best score must be reached in the end."""
         from brachyplan.agent.loop import run_agent
         with MockServer(mode="good") as srv:
             pr = self._problem()
@@ -784,7 +784,7 @@ class TestAgentLoop(unittest.TestCase):
         self.assertTrue(res.score.acceptable)
 
     def test_hard_constraints_never_relaxed_by_agent(self):
-        """에이전트가 무엇을 하든 t의 박스 제약은 유지된다."""
+        """Whatever the agent does, the box constraints on t are maintained."""
         with MockServer(mode="broken") as srv:
             pr, res = self._run(LMStudioClient(base_url=srv.base_url), max_iter=3)
         self.assertEqual(pr.t_max, 200.0)

@@ -1,5 +1,5 @@
-// 구조물 3D 보기. 화면에 이미 내려와 있는 구조물 마스크(선량 격자)의 겉면을 WebGL로 그린다.
-// 외부 라이브러리 없이 동작한다 (오프라인 환경).
+// 3D view of structures. Draws with WebGL the surfaces of the structure masks (dose grid) that have already been downloaded to the screen.
+// Works without external libraries (offline environment).
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useEffect, useMemo, useRef, useState } from "react"
 import { X } from "lucide-react"
@@ -14,10 +14,10 @@ const hex = (c: string): [number, number, number] => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c || ""); if (!m) return [0.8, 0.8, 0.8]
   const n = parseInt(m[1], 16); return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
 }
-// 화면 좌표: 가로 = 환자 왼쪽(+x), 세로 = 머리 쪽(+z), 보는 사람 쪽 = 앞(-y)
+// Screen coordinates: horizontal = patient left (+x), vertical = toward the head (+z), toward the viewer = anterior (-y)
 const toView = (x: number, y: number, z: number): [number, number, number] => [x, z, -y]
 
-/** 구조물마다 겉면(바깥과 맞닿은 복셀 면)을 삼각형으로 만든다. 법선은 주변 5x5x5 복셀에서 구해 매끈하게 보이게 한다. */
+/** For each structure, build triangles for the surface (voxel faces touching the outside). Normals are taken from the surrounding 5x5x5 voxels so that it looks smooth. */
 function buildMesh(v: any): Mesh {
   const t0 = performance.now()
   const [nz, ny, nx] = v.meta.shape as number[], [sx, sy, sz] = v.meta.spacing as number[], mk: Uint16Array = v.arr.masks
@@ -34,14 +34,14 @@ function buildMesh(v: any): Mesh {
       for (let s = 0; s < sts.length; s++) {
         const bit = sts[s].bit; if (!((open >> bit) & 1)) continue
         let N = nrm[s]
-        if (!N) {                                       // 바깥 방향 = 안쪽 복셀이 몰린 쪽의 반대
+        if (!N) {                                       // outward direction = opposite to the side where the inside voxels are concentrated
           let gx = 0, gy = 0, gz = 0
           for (let c = -2; c <= 2; c++) for (let bq = -2; bq <= 2; bq++) for (let a = -2; a <= 2; a++)
             if ((at(i + a, j + bq, k + c) >> bit) & 1) { gx -= a * sx; gy -= bq * sy; gz -= c * sz }
           const L = Math.hypot(gx, gy, gz)
           N = nrm[s] = L > 1e-6 ? toView(gx / L, gy / L, gz / L) : toView(D[0], D[1], D[2])
         }
-        // 면의 네 꼭짓점: 면 방향 축으로 반 칸, 나머지 두 축으로 ±반 칸
+        // Four corners of the face: half a cell along the face-direction axis, ±half a cell along the other two axes
         const ax = d >> 1, b1 = (ax + 1) % 3, b2 = (ax + 2) % 3, c0 = [i, j, k], o = out[s]
         const P = (u: number, w: number) => {
           const q = [c0[0], c0[1], c0[2]]; q[ax] += 0.5 * D[ax]; q[b1] += u; q[b2] += w
@@ -67,7 +67,7 @@ void main(){ vec3 q = R * (p - c0); vN = R * n; gl_Position = vec4(q.x * sc.x, q
 const FS = `precision mediump float; uniform vec3 col; uniform float alpha; uniform float lit; varying vec3 vN;
 void main(){ float d = abs(normalize(vN).z); float l = mix(1.0, 0.28 + 0.72 * d, lit); gl_FragColor = vec4(col * l, alpha); }`
 
-const rot = (yaw: number, pitch: number) => {      // R = Rx(pitch) · Ry(yaw), 열 우선
+const rot = (yaw: number, pitch: number) => {      // R = Rx(pitch) · Ry(yaw), column-major
   const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch)
   return [cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy]
 }
@@ -91,7 +91,7 @@ export function Volume3D({ onClose }: { onClose: () => void }) {
     el.addEventListener("wheel", wheel, { passive: false })
     return () => { ro.disconnect(); el.removeEventListener("wheel", wheel) }
   }, [])
-  useEffect(() => {          // WebGL 준비, 겉면 올리기
+  useEffect(() => {          // set up WebGL, upload the surfaces
     const c = cv.current; if (!c || !mesh) return
     const gl = c.getContext("webgl", { antialias: true, alpha: false }) as WebGLRenderingContext | null
     if (!gl) { setGlError("이 브라우저에서는 WebGL을 쓸 수 없어 3D를 그릴 수 없습니다."); return }
@@ -106,7 +106,7 @@ export function Volume3D({ onClose }: { onClose: () => void }) {
   }, [mesh])
 
   const R = rot(cam.yaw, cam.pitch)
-  useEffect(() => {          // 그리기
+  useEffect(() => {          // draw
     const g = glr.current, c = cv.current
     if (!g || !c || !mesh || !v || !size[0]) return
     const { gl, prog, buf, extra } = g, dpr = window.devicePixelRatio || 1, W = Math.round(size[0] * dpr), H = Math.round(size[1] * dpr)
@@ -121,7 +121,7 @@ export function Volume3D({ onClose }: { onClose: () => void }) {
     const bind = (b: WebGLBuffer) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(ap); gl.enableVertexAttribArray(an); gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 24, 12) }
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND)
 
-    // dwell 위치와 지금 보는 단면의 테두리 (불투명, 먼저 그린다)
+    // Dwell positions and the outline of the slice being viewed now (opaque, drawn first)
     const ex: number[] = [], P = (x: number, y: number, z: number) => { const p = toView(x, y, z); ex.push(p[0], p[1], p[2], 0, 0, 1) }
     const dw: any[] = Store.view === "bt" && Store.dwell ? v.meta.dwells || [] : []
     dw.forEach((d) => P((d.i + 0.5 - nx / 2) * sx, (d.j + 0.5 - ny / 2) * sy, (d.k + 0.5 - nz / 2) * sz))
@@ -145,7 +145,7 @@ export function Volume3D({ onClose }: { onClose: () => void }) {
     gl.depthMask(true)
   })
 
-  // 방향 표시 글자: 축 끝점을 같은 회전으로 화면에 옮긴다
+  // Orientation labels: move the axis end points onto the screen with the same rotation
   const m = Math.min(size[0], size[1]) || 1
   const labels = AXES.map(([t, a]) => { const p = toView(a[0], a[1], a[2]); const x = R[0] * p[0] + R[3] * p[1] + R[6] * p[2], y = R[1] * p[0] + R[4] * p[1] + R[7] * p[2]
     return { t, left: size[0] / 2 + x * m * 0.46, top: size[1] / 2 - y * m * 0.46 } })

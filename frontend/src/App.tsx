@@ -51,7 +51,7 @@ export default function App() {
   const [page, setPage] = useState<Page>(() => { const p = new URLSearchParams(location.search).get("page"); return PAGES.some((x) => x.key === p) ? (p as Page) : "review" })
   useEffect(() => {
     refreshHealth(); refreshCases()
-    // 주소의 ?case=<케이스>&fx=<번호> 로 바로 열기, ?only=<케이스> 로 목록 줄이기
+    // Open directly with ?case=<case>&fx=<number> in the URL; narrow the list with ?only=<case>
     const q = new URLSearchParams(location.search), c = q.get("case"), fx = Number(q.get("fx") || 0)
     if (c && fx) select(c, fx)
     S.only = q.get("only") || ""

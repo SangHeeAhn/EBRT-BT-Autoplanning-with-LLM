@@ -1,14 +1,14 @@
-"""voxel 누적 — 보조 경로 (참고·불확실성 정보).
+"""Voxel accumulation — auxiliary path (reference / uncertainty information).
 
-BT CT의 구조물 복셀마다
-    총 EQD2 = EBRT EQD2(정합으로 옮김) + 완료 BT fraction EQD2 + 현재안 EQD2 x 남은 횟수
-를 만들고, 그 분포에서 D90/D98/D2cm3를 읽는다.
+For every structure voxel of the BT CT, build
+    total EQD2 = EBRT EQD2 (mapped by registration) + completed BT fraction EQD2 + current plan EQD2 x remaining fractions
+and read D90/D98/D2cm3 from that distribution.
 
-제약 판정에는 쓰지 않는다 (EMBRACE 제약은 DVH 지표 단순 합산을 전제로 만들어졌다).
-가드 보고서 옆에 참고로 붙이고, voxel별 OAR 상한으로 최적화기를 유도할 때만 쓴다.
+Not used for the constraint verdict (the EMBRACE constraints were built assuming simple summation of DVH metrics).
+It is attached next to the guard report for reference, and used only when steering the optimizer with per-voxel OAR upper bounds.
 
-정합 불확실성: 각 복셀에서 ±sigma_mm 떨어진 6개 점의 EBRT 선량 최소/최대로
-범위를 만든다. DIR 오차가 그 정도일 때 지표가 얼마나 흔들리는지 보여주는 값이다.
+Registration uncertainty: a range is built from the min/max EBRT dose at 6 points ±sigma_mm away from each
+voxel. It shows how much the metrics fluctuate when the DIR error is of that size.
 """
 
 from __future__ import annotations
@@ -29,14 +29,14 @@ from .mapping import SpatialMapping
 
 @dataclass
 class VoxelBackground:
-    """이번 fraction 선량을 더하기 전, 구조물 복셀에 이미 쌓인 EQD2."""
+    """EQD2 already accumulated in the structure voxels before this fraction's dose is added."""
 
     ebrt: dict[str, np.ndarray]
     ebrt_lo: dict[str, np.ndarray]
     ebrt_hi: dict[str, np.ndarray]
-    previous: dict[str, np.ndarray]            # voxel로 옮긴 완료 fraction의 EQD2 합
-    previous_fractions: list[int]              # voxel로 옮긴 fraction 번호
-    coverage: dict[str, float]                 # EBRT 선량 격자 안에 들어온 복셀 비율
+    previous: dict[str, np.ndarray]            # sum of EQD2 of the completed fractions mapped to voxels
+    previous_fractions: list[int]              # numbers of the fractions mapped to voxels
+    coverage: dict[str, float]                 # fraction of voxels that fall inside the EBRT dose grid
     mapping_text: str = ""
     sigma_mm: float = 0.0
     notes: list[str] = field(default_factory=list)
@@ -49,9 +49,9 @@ def build_background(
     cfg: Config,
     previous: list[tuple[int, object, np.ndarray, SpatialMapping]] | None = None,
 ) -> VoxelBackground:
-    """ctx(이번 BT fraction)의 구조물 복셀에 EBRT와 완료 fraction 선량을 옮긴다.
+    """Map the EBRT and completed-fraction doses onto the structure voxels of ctx (this BT fraction).
 
-    previous: (fraction 번호, 그 fraction의 PlanContext, dwell time, 이번 CT -> 그 CT 매핑)
+    previous: (fraction number, that fraction's PlanContext, dwell times, mapping from this CT -> that CT)
     """
     acc = cfg.section("accumulation")
     sigma = float(acc.get("uncertainty_sigma_mm", 0.0) or 0.0)
@@ -102,9 +102,9 @@ def build_background(
 
 def voxel_metrics(ctx, t: np.ndarray, bg: VoxelBackground, course: Course,
                   cfg: Config) -> dict:
-    """현재안을 더한 voxel 누적 EQD2의 지표. 불확실성 범위(lo, hi)를 함께 준다.
+    """Metrics of the voxel-accumulated EQD2 including the current plan. The uncertainty range (lo, hi) is given as well.
 
-    voxel로 옮기지 못한 완료 fraction은 DVH 지표 합산으로 더하고 mode에 표시한다.
+    Completed fractions that could not be mapped to voxels are added by DVH-metric summation and flagged in mode.
     """
     doses = ctx.structure_doses(np.asarray(t, dtype=float))
     vv = ctx.grid.voxel_volume_cm3
@@ -120,7 +120,7 @@ def voxel_metrics(ctx, t: np.ndarray, bg: VoxelBackground, course: Course,
         for rec in by_dvh:
             v = (rec.metrics.get(name) or {}).get(c.metric)
             if v is None:
-                n_vox += 1                       # 지표가 없으면 이번 값이 반복됐다고 본다
+                n_vox += 1                       # if the metric is missing, assume this fraction's value was repeated
             else:
                 extra += float(eqd2_single(v, c.alpha_beta))
         row = out.setdefault(name, {})
@@ -142,11 +142,11 @@ def voxel_metrics(ctx, t: np.ndarray, bg: VoxelBackground, course: Course,
 
 def voxel_dose_limits(ctx, bg: VoxelBackground, course: Course, cfg: Config,
                       use: str = "aim") -> dict[str, np.ndarray]:
-    """OAR 복셀별 이번 fraction 물리선량 상한.
+    """Per-voxel upper bound on this fraction's physical dose for an OAR.
 
-    복셀 i가 이미 받은 EQD2가 b_i 일 때, 남은 n회에 걸쳐 총 EQD2 상한을 채우는 선량:
-        b_i + n * EQD2(d_i) = 상한
-    EBRT 고선량 영역에 있는 복셀일수록 상한이 낮아진다.
+    When voxel i has already received an EQD2 of b_i, the dose that fills the total EQD2 upper bound over the remaining n fractions:
+        b_i + n * EQD2(d_i) = upper bound
+    Voxels in the EBRT high-dose region get a lower upper bound.
     """
     out: dict[str, np.ndarray] = {}
     for c in cfg.constraints:
@@ -164,10 +164,10 @@ def voxel_dose_limits(ctx, bg: VoxelBackground, course: Course, cfg: Config,
 # ---------------------------------------------------------------------------
 @dataclass
 class VoxelAwareProblem(OptimizationProblem):
-    """OAR 상한을 복셀별 배열로 받는 최적화 문제.
+    """Optimization problem that takes the OAR upper bounds as per-voxel arrays.
 
-    목적함수 형태는 그대로이므로 여전히 볼록이다. 에이전트가 구조물의 스칼라
-    dose_max를 바꾸면 복셀별 상한 전체가 같은 비율로 움직인다.
+    The form of the objective function is unchanged, so it is still convex. When the agent changes a structure's scalar
+    dose_max, all per-voxel upper bounds move by the same ratio.
     """
 
     voxel_dose_max: dict[str, np.ndarray] = field(default_factory=dict)
@@ -186,7 +186,7 @@ class VoxelAwareProblem(OptimizationProblem):
     def value_and_grad(self, t: np.ndarray) -> tuple[float, np.ndarray]:
         if not self.voxel_dose_max:
             return super().value_and_grad(t)
-        # 복셀별 상한이 있는 구조물은 여기서 계산하고, 나머지는 부모에 맡긴다.
+        # Structures with per-voxel upper bounds are computed here; the rest is left to the parent.
         saved = {}
         t = np.asarray(t, dtype=float)
         J_extra, g_extra = 0.0, np.zeros_like(t)
@@ -200,7 +200,7 @@ class VoxelAwareProblem(OptimizationProblem):
             over = np.maximum(0.0, K.T @ t - lim)
             J_extra += o.weight_over * float(np.mean(over ** 2))
             g_extra += K @ (2.0 * o.weight_over / K.shape[1] * over)
-            o.weight_over = 0.0                 # 부모가 스칼라 항을 중복 계산하지 않게
+            o.weight_over = 0.0                 # so the parent does not double-count the scalar term
         try:
             J, g = super().value_and_grad(t)
         finally:

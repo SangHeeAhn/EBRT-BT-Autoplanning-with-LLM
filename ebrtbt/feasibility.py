@@ -1,11 +1,11 @@
-"""모든 limit을 동시에 만족하는 계획이 있는지 탐색한다.
+"""Search for whether a plan satisfying all limits simultaneously exists.
 
-CTV-HR D90 limit을 지키면 rectum이 limit을 넘는 식의 충돌은 모델이 무엇을
-포기할지 정하지 않는다. 이 도구가 "실현 불가"로 표시하고 두 선택지를 의사에게 넘긴다.
+For conflicts such as rectum exceeding its limit when the CTV-HR D90 limit is kept, the model does not decide what to
+give up. This tool marks it "infeasible" and hands the two options to the physician.
 
-방법: OAR 가중치를 로그 간격으로 훑으며 볼록 최적화를 풀고, 각 해의 dwell time을
-균일 배율로 조정해 표적 limit에 정확히 맞춘 뒤 가드로 검사한다. D90·D2cm3는 볼록
-제약이 아니어서 엄밀한 불가능 증명은 아니다 — "탐색 범위 안에서 찾지 못함"이다.
+Method: sweep the OAR weights at logarithmic spacing while solving the convex optimization, rescale each solution's dwell times
+by a uniform factor to hit the target limit exactly, then check with the guard. D90 and D2cm3 are not convex
+constraints, so this is not a rigorous proof of infeasibility — it means "not found within the search range".
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from .guard import validate_plan
 
 
 def _scale_to(metrics: dict, goals: list, kind: str) -> float | None:
-    """hard 목표를 정확히 채우는 dwell time 배율 (선량은 시간에 선형)."""
+    """Dwell time scale factor that exactly meets the hard goals (dose is linear in time)."""
     ratios = []
     for g in goals:
         if not g.hard or g.kind != kind:
@@ -31,7 +31,7 @@ def _scale_to(metrics: dict, goals: list, kind: str) -> float | None:
         if g.limit > 0:
             ratios.append(g.limit / v)
         elif kind == "max":
-            ratios.append(0.0)              # 여유가 이미 소진됨 — 더 줄 수 있는 선량이 없다
+            ratios.append(0.0)              # margin already used up — no more dose can be given
     if not ratios:
         return None
     return max(ratios) * 1.001 if kind == "min" else max(min(ratios) * 0.999, 0.0)
@@ -41,7 +41,7 @@ def probe(session, goals: list, n_weights: int = 13) -> dict:
     fr, cfg, course = session.fraction, session.cfg, session.course
     bt = cfg.section("bt")
     available = set(fr.ctx.masks)
-    quiet = dict(dwell_times=None, initial_dwell_times=None)   # 기관 기준은 여기서 보지 않는다
+    quiet = dict(dwell_times=None, initial_dwell_times=None)   # institutional criteria are not considered here
     best = None
     for w in np.logspace(-2, 4, n_weights):
         objs = objectives_from_goals(goals, "HR_CTV", "IR_CTV", available=available,

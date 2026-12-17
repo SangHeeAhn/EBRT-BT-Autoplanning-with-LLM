@@ -1,17 +1,17 @@
-"""EMBRACE 검증 도구 (가드) — 결정론적.
+"""EMBRACE validation tool (guard) — deterministic.
 
-VLM/LLM이 만든 조정안은 이 검사를 통과해야만 의사에게 보인다. 강제는 모델 밖에서
-한다: 오케스트레이터가 dwell time에서 지표를 **다시 계산해** 이 함수에 넣는다.
-모델이 검증을 건너뛰거나 결과를 잘못 읽어도 위반안은 통과하지 못한다.
+An adjustment made by the VLM/LLM is shown to the physician only after passing this check. Enforcement happens
+outside the model: the orchestrator **recomputes** the metrics from the dwell times and feeds them to this function.
+Even if the model skips validation or misreads the result, a violating proposal cannot pass.
 
-판정
-  reject              limit 위반, 또는 필수 구조물 지표가 없어 검증 불가
-  pass_with_warnings  limit은 지켰으나 planning aim 미달
-  pass                모두 충족
-표의 부등호는 엄격하게 적용한다 (rectum D2cm3 = 75.0 Gy는 "< 75"를 만족하지 않는다).
+Verdict
+  reject              limit violated, or validation impossible because a mandatory structure metric is missing
+  pass_with_warnings  limits kept but a planning aim not reached
+  pass                all met
+The inequalities in the table are applied strictly (rectum D2cm3 = 75.0 Gy does not satisfy "< 75").
 
-계산 기준은 EMBRACE와 같다: TG-43 선량, DVH 지표 단순 합산, 남은 fraction을 포함한
-예측 총 EQD2. voxel 누적값은 `reference`에 참고로만 담는다.
+The calculation basis is the same as EMBRACE: TG-43 dose, simple summation of DVH metrics, and the predicted
+total EQD2 including the remaining fractions. Voxel-accumulated values go into `reference` for reference only.
 """
 
 from __future__ import annotations
@@ -52,14 +52,14 @@ class CheckRow:
 class GuardReport:
     verdict: str                              # pass | pass_with_warnings | reject
     rows: list[CheckRow]
-    reasons: list[str]                        # 거절 사유 (모델에 되돌려 줄 문장)
+    reasons: list[str]                        # rejection reasons (sentences to feed back to the model)
     warnings: list[str]
     basis: str
     config_version: str
     config_hash: str
     course_text: str
     institution: list[dict] = field(default_factory=list)
-    reference: dict = field(default_factory=dict)     # voxel 누적 등 참고값
+    reference: dict = field(default_factory=dict)     # reference values such as voxel accumulation
 
     @property
     def passed(self) -> bool:
@@ -99,7 +99,7 @@ class GuardReport:
 
 # ---------------------------------------------------------------------------
 def classify(c: Constraint, value: float) -> tuple[str, str]:
-    """총 EQD2 값 하나를 제약과 대조한다. 부등호는 엄격."""
+    """Check one total EQD2 value against a constraint. Inequalities are strict."""
     if c.kind == "min":
         if c.limit is not None and not value > c.limit:
             return REJECT, f"{value:.1f} Gy, limit >{c.limit:g} 미달"
@@ -116,7 +116,7 @@ def classify(c: Constraint, value: float) -> tuple[str, str]:
 
 
 def _institution_checks(cfg: Config, metrics: dict, t, t_initial) -> tuple[list[dict], list[str]]:
-    """EMBRACE 표 밖의 기관 기준. 설정값이 null이면 건너뛴다."""
+    """Organ criteria outside the EMBRACE table. Skipped when the setting is null."""
     ic = cfg.section("institution_checks")
     rows, reasons = [], []
 
@@ -151,7 +151,7 @@ def validate_plan(
     initial_dwell_times=None,
     reference: dict | None = None,
 ) -> GuardReport:
-    """이번 fraction 지표(물리선량 [Gy])를 받아 예측 총 EQD2로 제약을 검사한다."""
+    """Take this fraction's metrics (physical dose [Gy]) and check the constraints against the predicted total EQD2."""
     basis = basis or cfg.get("ebrt", "basis", "prescription")
     rows: list[CheckRow] = []
     reasons: list[str] = []
@@ -162,7 +162,7 @@ def validate_plan(
         if p is None:
             raw = (current_metrics.get(c.structure) or {}).get(c.metric)
             if raw is not None and c.limit is not None:
-                # 값이 있는데 숫자가 아니다(NaN) = 계산 실패. limit을 확인할 수 없으므로 통과시키지 않는다.
+                # A value is present but is not a number (NaN) = calculation failure. The limit cannot be checked, so do not let it pass.
                 rows.append(CheckRow(c, REJECT, None, "지표 계산 실패 (NaN)"))
                 reasons.append(f"{c.label()}: 지표를 계산하지 못해 limit을 확인할 수 없습니다")
             else:
@@ -183,7 +183,7 @@ def validate_plan(
         if s not in evaluated:
             reasons.append(f"필수 구조물 {s}의 지표가 없어 검증할 수 없습니다")
             continue
-        # 구조물은 평가됐어도 limit이 걸린 지표가 빠졌으면 (예: D98만 있고 D90이 없음) 검증된 것이 아니다
+        # Even if the structure was evaluated, if a metric carrying a limit is missing (e.g. only D98, no D90) it is not validated
         for r in rows:
             if r.constraint.structure == s and r.constraint.limit is not None and r.status == NOT_EVALUATED:
                 reasons.append(f"필수 구조물 {s}의 {r.constraint.metric} 지표가 없어 limit을 검증할 수 없습니다")

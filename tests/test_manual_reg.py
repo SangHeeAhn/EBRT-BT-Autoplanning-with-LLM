@@ -1,4 +1,4 @@
-"""정합 평가와 수동 정합 (ebrtbt/manual_reg.py, 웹 서버의 registration 경로)."""
+"""Registration evaluation and manual registration (ebrtbt/manual_reg.py, the registration routes of the web server)."""
 
 import json
 import shutil
@@ -29,7 +29,7 @@ class ComposeTest(unittest.TestCase):
         np.testing.assert_allclose(mr.compose(self.auto, self.G, self.c, {"t": [0, 0, 0], "r": [0, 0, 0]}), self.auto)
 
     def test_translation_moves_the_ebrt_image(self):
-        """EBRT 영상을 +x로 7 mm 옮기면, BT의 p + 7에 원래 p에 있던 EBRT 점이 온다."""
+        """Moving the EBRT image by 7 mm in +x puts the EBRT point originally at p at p + 7 in BT."""
         m = RigidMapping(mr.compose(self.auto, self.G, self.c, {"t": [7, 0, 0], "r": [0, 0, 0]}))
         p = np.array([[1.0, 2.0, 3.0]])
         np.testing.assert_allclose(m.map_points(p + [7, 0, 0]), RigidMapping(self.auto).map_points(p), atol=1e-9)
@@ -40,7 +40,7 @@ class ComposeTest(unittest.TestCase):
         self.assertGreater(np.abs(m.matrix - self.auto).max(), 1e-3)
 
     def test_tilted_grid_uses_screen_axes(self):
-        """표시 격자가 기울어 있으면 이동은 화면 축 방향으로 간다."""
+        """If the display grid is tilted, the shift goes along the screen axes."""
         a = np.deg2rad(30.0)
         G = np.array([[1, 0, 0], [0, np.cos(a), np.sin(a)], [0, -np.sin(a), np.cos(a)]])
         m = RigidMapping(mr.compose(np.eye(4), G, self.c, {"t": [0, 10, 0], "r": [0, 0, 0]}))
@@ -65,7 +65,7 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(out["qa"]["structures"]["Bladder"]["dsc"], 0.7)
         self.assertEqual(out["qa"]["rigid"]["matrix"], [[2]])
         self.assertNotIn("jacobian", out["qa"])
-        self.assertEqual(reg["mode"], "structure")              # 원본은 그대로
+        self.assertEqual(reg["mode"], "structure")              # the original is unchanged
 
 
 class WebRegistrationFlow(unittest.TestCase):
@@ -109,7 +109,7 @@ class WebRegistrationFlow(unittest.TestCase):
             return e.code, e.read()
 
     def test_review_flow(self):
-        # 1) 첫 조회: 격자와 자동 정합
+        # 1) first query: grid and automatic registration
         st, raw = self.call("")
         self.assertEqual(st, 200)
         info = json.loads(raw)
@@ -119,7 +119,7 @@ class WebRegistrationFlow(unittest.TestCase):
         f = info["meta"]["factor"]
         per = ny * f * nx * f + nz * nx * f + nz * ny * f
 
-        # 2) 단면: BT 3장 + EBRT 3장. 이동을 주면 EBRT 쪽만 바뀐다
+        # 2) slices: 3 BT + 3 EBRT. Applying a shift changes only the EBRT side
         idx = {"k": nz // 2, "j": ny // 2, "i": nx // 2}
         st, a = self.call("/slices", {"params": {"t": [0, 0, 0], "r": [0, 0, 0]}, **idx})
         self.assertEqual((st, len(a)), (200, per * 4))
@@ -129,7 +129,7 @@ class WebRegistrationFlow(unittest.TestCase):
         self.assertGreater(np.abs(a[per:].astype(int) - b[per:]).max(), 0)
         self.assertEqual(self.call("/slices", {"params": {"t": [999, 0, 0]}, **idx})[0], 400)
 
-        # 3) 평가 지표
+        # 3) evaluation metrics
         st, raw = self.call("/metrics")
         self.assertEqual(st, 200)
         m0 = json.loads(raw)
@@ -137,13 +137,13 @@ class WebRegistrationFlow(unittest.TestCase):
         for v in m0["structures"].values():
             self.assertEqual(set(v), {"dsc", "mda_mm", "hd95_mm", "centroid_mm"})
 
-        # 4) 승인: 확인자 이름이 필요하고, 계산은 다시 하지 않는다
+        # 4) approval: a reviewer name is required, and nothing is recomputed
         self.assertEqual(self.call("/save", {"action": "approve"})[0], 400)
         st, raw = self.call("/save", {"action": "approve", "reviewer": "tester"})
         self.assertEqual((st, json.loads(raw)["recompute"]), (200, False))
         self.assertEqual(json.loads(self.call("")[1])["review"]["status"], "approved")
 
-        # 5) 수동 정합: 0이면 거절, 값이 있으면 저장하고 다시 계산한다
+        # 5) manual registration: rejected if 0, saved and recomputed if there is a value
         self.assertEqual(self.call("/save", {"action": "manual", "reviewer": "tester", "params": {"t": [0, 0, 0], "r": [0, 0, 0]}})[0], 400)
         st, raw = self.call("/save", {"action": "manual", "reviewer": "tester", "params": {"t": [6, 0, 0], "r": [0, 0, 0]}, "then_plan": False})
         self.assertEqual(st, 200, raw)
@@ -160,10 +160,10 @@ class WebRegistrationFlow(unittest.TestCase):
         self.assertEqual(info["review"]["params"]["t"], [6.0, 0.0, 0.0])
         self.assertEqual(self.engine.cases()[0]["fractions"][0]["reg_review"], "manual")
         m1 = json.loads(self.call("/metrics")[1])
-        self.assertNotEqual(m1["key"], m0["key"])                 # 정합이 바뀌었으니 지표도 다시 계산된다
+        self.assertNotEqual(m1["key"], m0["key"])                 # the registration changed, so the metrics are recomputed too
         self.assertEqual(m1["mode"], "manual")
 
-        # 6) 기록 지우기: 자동 정합으로 돌아가고 다시 계산한다
+        # 6) clear the record: returns to the automatic registration and recomputes
         st, raw = self.call("/save", {"action": "reset", "then_plan": False})
         self.assertTrue(json.loads(raw)["recompute"])
         self.assertEqual(self.wait("ready"), "ready")

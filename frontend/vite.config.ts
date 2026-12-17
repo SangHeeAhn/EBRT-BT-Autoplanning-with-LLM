@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 
-// 빌드 결과는 ../webapp_dist 로 나가고 app_server.py가 그대로 서빙한다 (내부망: 외부 CDN 없음).
+// Build output goes to ../webapp_dist and app_server.py serves it as is (intranet: no external CDN).
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: "./",

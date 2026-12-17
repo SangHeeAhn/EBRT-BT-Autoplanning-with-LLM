@@ -131,7 +131,7 @@
     }
 }
 
-/* ---- 테마 (CLAUDE.md "UI 디자인 규칙"): 중립 회색 + 강조색 1개(파랑). 그라데이션·빛 효과 없음 ---- */
+/* ---- Theme (CLAUDE.md "UI design rules"): neutral grey + 1 accent colour (blue). No gradients or glow effects ---- */
 @theme inline {
     --font-sans: 'Pretendard Variable', Pretendard, 'Geist Variable', 'Segoe UI', 'Malgun Gothic', sans-serif;
 }
@@ -170,13 +170,13 @@
     --primary-foreground: oklch(0.16 0.01 256);
     --ring: oklch(0.6 0.14 256);
 }
-/* 글자와 간격이 화면 너비를 따라 커진다 (1440px: 15px, 1920px: 17px, 2560px: 20px) */
+/* Text and spacing grow with the screen width (1440px: 15px, 1920px: 17px, 2560px: 20px) */
 html { font-size: clamp(15px, 0.42vw + 9px, 22px); }
 body { -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
 * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent) transparent; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
-/* 카드: 1px 테두리, rounded-xl, 그림자 최소 */
+/* Card: 1px border, rounded-xl, minimal shadow */
 .app-bg { background: var(--background); }
 .panel {
     border-radius: var(--radius-xl);

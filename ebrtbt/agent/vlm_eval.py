@@ -1,12 +1,12 @@
-"""VLM 평가자 실험 (연구 4단계) — 모델의 제약 판단을 가드와 대조한다.
+"""VLM evaluator experiment (research stage 4) — check the model's constraint judgments against the guard.
 
-같은 계획을 세 가지 입력으로 물어본다.
-  text  : 지표 표만
-  image : DVH·선량 그림만 (숫자 표 없음)
-  both  : 표 + 그림
-모델은 제약별 판정(ok / warn_aim / reject_limit)과 이번 fraction 지표값을 답하고,
-가드의 결정론적 결과와 일치율·수치 오차를 낸다. 여기서 모델의 답은 평가 대상일 뿐
-어떤 결정에도 쓰이지 않는다.
+The same plan is asked about with three kinds of input.
+  text  : metric table only
+  image : DVH and dose figures only (no numeric table)
+  both  : table + figures
+The model answers a per-constraint verdict (ok / warn_aim / reject_limit) and this fraction's metric values,
+and the agreement rate and numeric error against the guard's deterministic result are reported. The model's
+answers here are only the subject of evaluation and are not used for any decision.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def evaluate_plan_with_model(session, t, client, mode: str = "both",
     answers = {j.get("constraint"): j for j in raw.get("judgements", []) if isinstance(j, dict)}
 
     items, n_ok, abs_err = [], 0, []
-    tp = fp = fn = 0                                   # limit 위반 탐지
+    tp = fp = fn = 0                                   # limit violation detection
     for k in keys:
         r = truth[k]
         a = answers.get(k)

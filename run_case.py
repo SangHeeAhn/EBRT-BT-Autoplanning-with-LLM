@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""한 번에 실행 — DICOM 분류 -> 정합 -> 누적 EQD2 -> dwell time 조정.
+"""Run everything in one go — DICOM classification -> registration -> cumulative EQD2 -> dwell time adjustment.
 
-    python run_case.py --source incoming/환자폴더          # 뒤섞인 DICOM 폴더에서 시작
-    python run_case.py --case data/<케이스>                # 이미 정리된 케이스
+    python run_case.py --source incoming/<patient-folder>  # start from a folder of mixed DICOM
+    python run_case.py --case data/<case>                  # an already organized case
     python run_case.py --source ... --arm vlm --model medgemma-2-26b-a4b-it
 
---source를 주면 DICOM 태그로 EBRT / BT fraction을 분류해 data/<케이스>/ 로 복사한 뒤
-가장 마지막 BT fraction을 계산한다. 결과는 output/<케이스>/ 에 저장된다.
-웹 화면(app_server.py)에서 같은 케이스를 열면 저장된 정합 결과를 그대로 쓴다.
+With --source, EBRT / BT fractions are classified by DICOM tags and copied to data/<case>/, then
+the latest BT fraction is computed. Results are saved to output/<case>/.
+Opening the same case in the web UI (app_server.py) reuses the saved registration result.
 """
 
 from __future__ import annotations

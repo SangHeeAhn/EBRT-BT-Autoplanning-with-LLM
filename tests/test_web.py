@@ -1,4 +1,4 @@
-"""웹 서버 — DICOM 자동 분류, 준비·조정·확정 흐름, HTTP 접근 제어."""
+"""Web server — automatic DICOM classification, prepare/adjust/confirm flow, HTTP access control."""
 
 import json
 import shutil
@@ -22,11 +22,11 @@ class WebFlow(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="ebrtbt_web_"))
         make_case(cls.tmp / "src" / "SYNW", n_bt_fractions=2)
-        # 폴더 구조를 지우고 이름을 섞는다 — 분류는 태그만으로 해야 한다
+        # remove the folder structure and shuffle the names — classification must rely on tags only
         cls.flat = cls.tmp / "flat"
         cls.flat.mkdir()
         for n, p in enumerate(sorted((cls.tmp / "src").rglob("*.dcm"))):
-            # 절반은 TPS가 내보내는 식의 이름 (확장자 없이 UID로 끝남)
+            # half get names like those a TPS exports (no extension, ending with the UID)
             name = f"{(n * 37) % 1000:04d}_{n}.dcm" if n % 2 else f"XX.1.2.840.10008.{n}"
             shutil.copy2(p, cls.flat / name)
         (cls.flat / "notes.txt").write_text("not dicom", encoding="utf-8")
@@ -56,7 +56,7 @@ class WebFlow(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read()
 
-    # -- 분류 ---------------------------------------------------------------
+    # -- classification ------------------------------------------------------
     def test_ingest_sorts_by_tags(self):
         r = self.reports[0]
         self.assertEqual(r["new_fractions"], [1, 2])
@@ -70,7 +70,7 @@ class WebFlow(unittest.TestCase):
         self.assertEqual(mods, {"CT", "RTSTRUCT", "RTPLAN", "RTDOSE"})
 
     def test_extra_ct_series_is_ignored(self):
-        """scout 같은 다른 CT 시리즈가 섞여도 계획 CT 한 시리즈만 고른다."""
+        """Pick only the single planning CT series even when other CT series such as a scout are mixed in."""
         from pydicom.uid import generate_uid
         from ebrtbt.case import scan_dicom
         src = self.tmp / "data" / self.case / "ebrt"
@@ -87,7 +87,7 @@ class WebFlow(unittest.TestCase):
         self.assertNotIn(str(dst / "CT_scout.dcm"), files["CT"])
 
     def test_registration_cache_follows_inputs(self):
-        """입력이나 설정이 바뀌면 저장된 정합 결과를 쓰지 않는다."""
+        """A saved registration result is not used if the input or settings change."""
         qa = json.loads((self.tmp / "out" / self.case / "registration" /
                          "fx2_to_ebrt.json").read_text("utf-8"))
         self.assertEqual(len(qa.get("fingerprint", "")), 16)
@@ -97,7 +97,7 @@ class WebFlow(unittest.TestCase):
         self.assertEqual(again[0].added, 0)
         self.assertEqual(again[0].new_fractions, [])
 
-    # -- 흐름 ---------------------------------------------------------------
+    # -- flow ----------------------------------------------------------------
     def test_pipeline_reaches_review_with_views(self):
         d = self.engine.detail(self.case, 2)
         self.assertIn(d["state"]["stage"], ("review", "confirmed"), d["state"].get("error"))
@@ -109,7 +109,7 @@ class WebFlow(unittest.TestCase):
         self.assertIn("ebrt3", arr)
 
     def test_display_dose_matches_guard_metric(self):
-        """화면용 선량 격자에서 다시 구한 HR-CTV D90이 가드 값과 맞아야 한다."""
+        """HR-CTV D90 recomputed from the display dose grid must match the guard value."""
         meta, arr = self.engine.view(self.case, 2, "bt")
         d = self.engine.dose_volume(self.case, 2, "initial") * meta["dose_scale"]
         bit = next(s["bit"] for s in meta["structures"] if s["name"] == "HR_CTV")
@@ -120,24 +120,24 @@ class WebFlow(unittest.TestCase):
 
     def test_confirm_rules_and_export(self):
         e = self.engine
-        with self.assertRaises(ValueError):                       # 확인자 없음
+        with self.assertRaises(ValueError):                       # no confirmer
             e.confirm(self.case, 2, {"choice": "proposed", "reviewer": " "})
-        with self.assertRaises(ValueError):                       # 개수 불일치
+        with self.assertRaises(ValueError):                       # count mismatch
             e.validate(self.case, 2, {"choice": "edited", "dwell_times": [1.0, 2.0]})
         r = e.confirm(self.case, 2, {"choice": "initial", "reviewer": "t"})
-        self.assertFalse(r["ok"])                                 # 거절된 계획은 사유 필요
+        self.assertFalse(r["ok"])                                 # a rejected plan needs a reason
         self.assertTrue(r["needs_override"])
-        with self.assertRaises(ValueError):                       # 변경 확인 표시 없이는 확정 불가
+        with self.assertRaises(ValueError):                       # cannot confirm without the change-acknowledged mark
             e.confirm(self.case, 2, {"choice": "proposed", "reviewer": "t"})
         body = {"choice": "proposed", "reviewer": "t", "changes_reviewed": True}
         r = e.confirm(self.case, 2, body)
-        if not r["ok"]:                                           # 시간 변경이 안전 기준을 넘으면 사유 필요
+        if not r["ok"]:                                           # a reason is needed if the time change exceeds the safety criteria
             self.assertTrue(r["needs_override"])
             self.assertEqual(r["safety"]["level"], "block")
             r = e.confirm(self.case, 2, dict(body, override_reason="test"))
         self.assertTrue(r["ok"])
         rb = r["record"]["export"]["readback"]
-        self.assertTrue(rb["ok"], rb["messages"])                 # 저장 파일을 다시 읽어 확인
+        self.assertTrue(rb["ok"], rb["messages"])                 # re-read the saved file to check
         self.assertEqual(len(rb["sha256"]), 64)
         self.assertLessEqual(rb["max_time_error_s"], 0.005)
         out = self.tmp / "outgoing" / r["record"]["export"]["file"]
@@ -150,12 +150,12 @@ class WebFlow(unittest.TestCase):
             return [[float(v) for v in cp.ControlPoint3DPosition]
                     for ch in ds.ApplicationSetupSequence[0].ChannelSequence
                     for cp in ch.BrachyControlPointSequence]
-        self.assertEqual(positions(a), positions(b))              # 위치는 그대로, 시간만 바뀐다
+        self.assertEqual(positions(a), positions(b))              # positions unchanged, only times change
         self.assertEqual(e.state(self.case, 2)["stage"], "confirmed")
         plan = json.loads(e.f(self.case, 2, "plan.json").read_text("utf-8"))
         self.assertEqual(plan["physician_final"]["choice"], "proposed")
 
-        # 저장 파일이 확정한 값과 다르면 재확인이 잡아내야 한다
+        # if the saved file differs from the confirmed values, the re-check must catch it
         from ebrtbt import safety
         want = rb["times_s"]
         self.assertFalse(safety.readback(str(src), str(out), [v + 1.0 for v in want])["ok"])
@@ -165,7 +165,7 @@ class WebFlow(unittest.TestCase):
         moved = self.tmp / "moved.dcm"
         b.save_as(moved)
         res = safety.readback(str(src), str(moved), want)
-        self.assertFalse(res["ok"])                               # 위치가 바뀐 파일
+        self.assertFalse(res["ok"])                               # file with changed positions
         self.assertTrue(any("ControlPoint3DPosition" in p for p in res["other_tags_changed"]))
 
     def test_dwell_change_checks(self):
@@ -173,12 +173,12 @@ class WebFlow(unittest.TestCase):
         cfg = self.engine.cfg()
         t0 = np.array([10.0, 10.0, 10.0, 10.0]); ch = [1, 1, 2, 2]
         self.assertEqual(safety.change_checks(t0, t0, ch, cfg)["level"], "ok")
-        self.assertEqual(safety.change_checks(t0 * 1.3, t0, ch, cfg)["level"], "caution")   # 총 시간 +30 %
-        self.assertEqual(safety.change_checks(t0 * 1.6, t0, ch, cfg)["level"], "block")     # 총 시간 +60 %
-        r = safety.change_checks(np.array([45.0, 0.0, 10.0, 10.0]), t0, ch, cfg)            # 한 위치 4.5배
+        self.assertEqual(safety.change_checks(t0 * 1.3, t0, ch, cfg)["level"], "caution")   # total time +30 %
+        self.assertEqual(safety.change_checks(t0 * 1.6, t0, ch, cfg)["level"], "block")     # total time +60 %
+        r = safety.change_checks(np.array([45.0, 0.0, 10.0, 10.0]), t0, ch, cfg)            # one position 4.5x
         self.assertEqual(r["level"], "block")
         self.assertIn(1, next(i for i in r["items"] if i["check"] == "dwell_change")["positions"])
-        r = safety.change_checks(np.array([10.0, 10.0, 0.0, 0.0]), t0, ch, cfg)             # 빈 카테터
+        r = safety.change_checks(np.array([10.0, 10.0, 0.0, 0.0]), t0, ch, cfg)             # empty catheter
         self.assertTrue(any(i["check"] == "empty_channel" for i in r["items"]))
         self.assertEqual(safety.change_checks(np.array([10.0, -1.0, 10.0, 10.0]), t0, ch, cfg)["level"], "block")
 

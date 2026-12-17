@@ -1,13 +1,13 @@
-"""좌표 매핑 — BT CT 좌표(fixed)의 점을 다른 영상 좌표(moving)로 옮긴다.
+"""Coordinate mapping — maps points in BT CT coordinates (fixed) to another image's coordinates (moving).
 
-    q = mapping.map_points(p)      p: BT CT 환자좌표 [mm], q: EBRT CT 환자좌표 [mm]
+    q = mapping.map_points(p)      p: BT CT patient coordinates [mm], q: EBRT CT patient coordinates [mm]
 
-선량을 옮길 때는 영상을 리샘플하지 않는다. BT 쪽 복셀 좌표 p를 q로 보낸 뒤
-EBRT 선량을 q에서 보간해 읽는다 (pull-back). TG-43 엔진이 임의 점에서 계산하는
-것과 같은 방식이라, 회전된 BT 선량 그리드에도 그대로 쓸 수 있다.
+Images are not resampled when transferring dose. BT-side voxel coordinates p are sent to q, and
+the EBRT dose is read by interpolating at q (pull-back). This is the same way the TG-43 engine computes at
+arbitrary points, so it can be used as is on a rotated BT dose grid.
 
-SimpleITK 없이 동작한다 (numpy + scipy). DIR 결과는 registration.py가
-변위장으로 바꿔 `DisplacementFieldMapping`에 담는다.
+Works without SimpleITK (numpy + scipy). DIR results are converted by registration.py into a
+displacement field and stored in `DisplacementFieldMapping`.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ class SpatialMapping:
 
 
 class IdentityMapping(SpatialMapping):
-    """두 영상이 같은 좌표계일 때 (또는 정합을 생략한 참고 계산)."""
+    """When the two images share a coordinate system (or a reference calculation that skips registration)."""
     kind = "identity"
 
     def map_points(self, points_mm):
@@ -35,7 +35,7 @@ class IdentityMapping(SpatialMapping):
 
 
 class RigidMapping(SpatialMapping):
-    """q = R p + t  (4x4 동차 행렬)."""
+    """q = R p + t  (4x4 homogeneous matrix)."""
     kind = "rigid"
 
     def __init__(self, matrix: np.ndarray):
@@ -60,12 +60,12 @@ class RigidMapping(SpatialMapping):
 
 
 class DisplacementFieldMapping(SpatialMapping):
-    """q = p + u(p).  u는 축정렬 격자에 저장된 변위장 [mm].
+    """q = p + u(p).  u is a displacement field [mm] stored on an axis-aligned grid.
 
-    field  : (nz, ny, nx, 3)  변위 (ux, uy, uz)
-    origin : (3,) 격자 첫 복셀 중심 (x, y, z) [mm]
+    field  : (nz, ny, nx, 3)  displacement (ux, uy, uz)
+    origin : (3,) centre of the first grid voxel (x, y, z) [mm]
     spacing: (3,) (dx, dy, dz) [mm]
-    격자 밖의 점은 가장 가까운 가장자리 값으로 외삽한다.
+    Points outside the grid are extrapolated with the nearest edge value.
     """
     kind = "deformable"
 
@@ -80,7 +80,7 @@ class DisplacementFieldMapping(SpatialMapping):
 
     def displacement(self, points_mm) -> np.ndarray:
         p = np.atleast_2d(np.asarray(points_mm, dtype=float))
-        idx = (p - self.origin) / self.spacing          # (N,3) x,y,z 인덱스
+        idx = (p - self.origin) / self.spacing          # (N,3) x,y,z indices
         coords = np.stack([idx[:, 2], idx[:, 1], idx[:, 0]])
         u = np.empty_like(p)
         for c in range(3):
@@ -92,7 +92,7 @@ class DisplacementFieldMapping(SpatialMapping):
         return p + self.displacement(p)
 
     def jacobian_determinant(self) -> np.ndarray:
-        """변환의 야코비 행렬식 (nz, ny, nx). 0 이하이면 접힘(folding)이다."""
+        """Jacobian determinant of the transform (nz, ny, nx). Values of 0 or below indicate folding."""
         dx, dy, dz = self.spacing
         J = np.zeros(self.field.shape[:3] + (3, 3))
         for c in range(3):
@@ -103,7 +103,7 @@ class DisplacementFieldMapping(SpatialMapping):
 
     def describe(self) -> str:
         mag = np.linalg.norm(self.field, axis=-1)
-        kind = "rigid" if "[rigid" in self.note else "deformable"      # 강체 결과도 변위장으로 저장한다
+        kind = "rigid" if "[rigid" in self.note else "deformable"      # rigid results are also stored as a displacement field
         return (f"{kind} (변위 평균 {float(mag.mean()):.1f} mm, "
                 f"최대 {float(mag.max()):.1f} mm){' ' + self.note if self.note else ''}")
 

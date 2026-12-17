@@ -1,9 +1,9 @@
-"""DVH 및 선량-체적 지표.
+"""DVH and dose-volume metrics.
 
-정의 (EMBRACE-II / GEC-ESTRO 관례)
-  D_x%   : 구조물 부피의 x% 가 받는 최소 선량
-  D_x cc : 구조물 중 가장 많이 받는 x cm^3 의 최소 선량  (예: D2cm3)
-  V_x%   : 처방선량의 x% 이상을 받는 부피 (%, 또는 cm^3)
+Definitions (EMBRACE-II / GEC-ESTRO convention)
+  D_x%   : minimum dose received by x% of the structure volume
+  D_x cc : minimum dose in the most-irradiated x cm^3 of the structure  (e.g. D2cm3)
+  V_x%   : volume receiving at least x% of the prescription dose (%, or cm^3)
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import numpy as np
 @dataclass
 class DVH:
     name: str
-    doses: np.ndarray          # 정렬되지 않은 복셀 선량 [Gy]
+    doses: np.ndarray          # unsorted voxel doses [Gy]
     voxel_volume_cm3: float
 
     @property
@@ -29,7 +29,7 @@ class DVH:
 
     # ------------------------------------------------------------------
     def D_percent(self, pct: float) -> float:
-        """D_x% [Gy]. 부피의 상위 x%가 받는 최소 선량."""
+        """D_x% [Gy]. Minimum dose received by the top x% of the volume."""
         if self.n_voxels == 0:
             return float("nan")
         s = np.sort(self.doses)[::-1]
@@ -38,7 +38,7 @@ class DVH:
         return float(s[k - 1])
 
     def D_cc(self, cc: float) -> float:
-        """D_x cm^3 [Gy]. 가장 높은 x cm^3 가 받는 최소 선량."""
+        """D_x cm^3 [Gy]. Minimum dose received by the highest x cm^3."""
         if self.n_voxels == 0:
             return float("nan")
         k = int(np.ceil(cc / self.voxel_volume_cm3))
@@ -49,14 +49,14 @@ class DVH:
         return float(s[k - 1])
 
     def V_dose(self, dose_gy: float, as_percent: bool = True) -> float:
-        """dose_gy 이상을 받는 부피."""
+        """Volume receiving at least dose_gy."""
         if self.n_voxels == 0:
             return float("nan")
         n = int(np.count_nonzero(self.doses >= dose_gy))
         return 100.0 * n / self.n_voxels if as_percent else n * self.voxel_volume_cm3
 
     def V_percent_of(self, prescription_gy: float, pct: float, as_percent: bool = True) -> float:
-        """V150 등: 처방선량의 pct% 이상을 받는 부피."""
+        """V150 etc.: volume receiving at least pct% of the prescription dose."""
         return self.V_dose(prescription_gy * pct / 100.0, as_percent)
 
     @property
@@ -72,7 +72,7 @@ class DVH:
         return float(np.min(self.doses)) if self.n_voxels else float("nan")
 
     def cumulative(self, n_bins: int = 500) -> tuple[np.ndarray, np.ndarray]:
-        """누적 DVH 곡선 (dose [Gy], volume [%])."""
+        """Cumulative DVH curve (dose [Gy], volume [%])."""
         if self.n_voxels == 0:
             return np.array([]), np.array([])
         dmax = float(np.max(self.doses))
@@ -97,7 +97,7 @@ def evaluate_plan(
     prescription_gy: float,
     target_names: tuple[str, ...] = ("HR_CTV", "IR_CTV", "GTV"),
 ) -> dict[str, dict[str, float]]:
-    """구조물별 핵심 지표를 계산해 표로 반환."""
+    """Compute the key metrics per structure and return them as a table."""
     result: dict[str, dict[str, float]] = {}
     for name, mask in masks.items():
         d = dvh_from_mask(name, dose, mask, voxel_volume_cm3)

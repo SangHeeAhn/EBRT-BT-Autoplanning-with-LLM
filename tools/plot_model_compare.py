@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""모델 비교 결과(output/model_compare/*.json)를 그래프가 든 HTML 한 장으로 만든다.
+"""Turn model comparison results (output/model_compare/*.json) into a single HTML page with charts.
 
     python tools/plot_model_compare.py                              # latest.json -> report.html
     python tools/plot_model_compare.py A.json B.json --titles "text" "vlm" --out compare.html
 
-외부 라이브러리·CDN을 쓰지 않는다 (인라인 SVG). 케이스는 번호로만 적는다.
-색은 파랑(모델) + 회색(규칙 기반) 두 가지만 쓰고, 이름은 축 라벨로 구별한다.
+No external libraries or CDN are used (inline SVG). Cases are written by number only.
+Only two colors are used, blue (model) + gray (rule-based); names are distinguished by axis labels.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def short(model: str) -> str:
 
 
 def nice_ticks(vmax: float) -> list[float]:
-    """0부터 vmax까지 보기 좋은 눈금 (1·2·5 x 10^n 간격, 4개 안팎)."""
+    """Nice ticks from 0 to vmax (1·2·5 x 10^n spacing, about 4 of them)."""
     import math
     if vmax <= 0:
         return [0]
@@ -59,8 +59,8 @@ def nice_ticks(vmax: float) -> list[float]:
 
 def bars(rows: list[tuple[str, list[tuple[float, str, str]], str]], vmax: float, unit: str = "",
          ticks: list[float] | None = None) -> str:
-    """가로 막대. rows: (라벨, [(값, css색 변수, 툴팁)...] 이어 붙임, 오른쪽에 적을 글)."""
-    lw, rw, bh, gap, top = 176, 132, 18, 14, 8          # 화면에서 거의 1:1로 그려지는 폭 (글자가 작아지지 않게)
+    """Horizontal bars. rows: (label, [(value, css color variable, tooltip)...] joined end to end, text written on the right)."""
+    lw, rw, bh, gap, top = 176, 132, 18, 14, 8          # widths drawn at nearly 1:1 on screen (so the text does not shrink)
     w = 590
     pw = w - lw - rw
     h = top + len(rows) * (bh + gap) + 22
@@ -80,8 +80,8 @@ def bars(rows: list[tuple[str, list[tuple[float, str, str]], str]], vmax: float,
         live = [s for s in segs if s[0] > 0]
         for j, (v, color, _) in enumerate(live):
             sw = pw * v / vmax
-            g = 2 if j < len(live) - 1 else 0                 # 붙은 조각 사이는 바탕색 틈 2px
-            r = 4 if j == len(live) - 1 else 0                # 끝만 둥글게, 기준선 쪽은 각지게
+            g = 2 if j < len(live) - 1 else 0                 # 2px background-colored gap between adjoining segments
+            r = 4 if j == len(live) - 1 else 0                # round only the end; keep the baseline side square
             ww = max(sw - g, 1.0)
             if r:
                 out.append(f'<path fill="var({color})" d="M{x:.1f},{y} h{max(ww - r, 0):.1f} a{r},{r} 0 0 1 {r},{r} '
@@ -111,7 +111,7 @@ def section(res: dict, title: str) -> str:
         meta.append(f"max_tokens {s.get('max_tokens')}" + (", 사고 끄기 요청" if s.get("disable_thinking") else ""))
     out = [f"<h2>{esc(title)}</h2><p class='sub'>{esc(' · '.join(meta))}</p><div class='grid'>"]
 
-    # 1. 통과 — 모델이 만든 통과안과, 모델을 부르지 않았거나 규칙이 대신 푼 통과를 나눈다
+    # 1. Passes — separate passing plans made by the model from passes where the model was not called or the rule solved it instead
     r1 = []
     for x in rank:
         total = x["runs"] + x.get("errors", 0)
@@ -128,7 +128,7 @@ def section(res: dict, title: str) -> str:
                + legend([("--model", "모델 제안이 반영된 통과"), ("--rule", "모델 제안 없이 통과 / 규칙 기반")])
                + bars(r1, vmax, ticks=list(range(0, int(vmax) + 1, max(1, int(vmax) // 5)))) + "</section>")
 
-    # 2. 제안의 출처
+    # 2. Source of the proposals
     llm = [x for x in rank if x["model"] != BASELINE]
     r2 = [(short(x["model"]),
            [(x.get("llm_proposals", 0), "--model", f"모델 제안 {x.get('llm_proposals', 0)}"),
@@ -142,13 +142,13 @@ def section(res: dict, title: str) -> str:
                + legend([("--model", "모델이 낸 제안"), ("--rule", "모델 실패로 규칙이 대신 낸 제안")])
                + bars(r2, vmax) + "</section>")
 
-    # 3. 시간
+    # 3. Time
     r3 = [(short(x["model"]), [(x["mean_time_s"] or 0, "--rule" if x["model"] == BASELINE else "--model",
                                 f"평균 {x['mean_time_s']} s")], f"{x['mean_time_s']} s") for x in rank]
     out.append("<section class='panel'><h3>실행 한 건의 평균 시간</h3><p class='sub'>초. 모델을 부르지 않은 실행도 포함한 평균.</p>"
                + bars(r3, max(x["mean_time_s"] or 0 for x in rank), " s") + "</section>")
 
-    # 4. 사고 토큰 비율
+    # 4. Thinking token ratio
     r4 = []
     for x in llm:
         ct = x.get("completion_tokens") or 0
@@ -159,7 +159,7 @@ def section(res: dict, title: str) -> str:
                "<p class='sub'>높을수록 답보다 사고 과정에 토큰을 쓴다. 한도에 닿으면 답이 잘린다.</p>"
                + bars(r4, 100, " %", ticks=[0, 25, 50, 75, 100]) + "</section></div>")
 
-    # 5. 케이스별 표
+    # 5. Per-case table
     models = [x["model"] for x in rank]
     cases = sorted({r["case"] for r in rows}, key=lambda c: case_no[c])
     th = "".join(f"<th>케이스 {case_no[c]}</th>" for c in cases)

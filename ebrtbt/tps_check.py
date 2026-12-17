@@ -1,12 +1,12 @@
-"""TPS 선량 검증 — TPS(Oncentra 등)가 계산한 BT 선량을 자체 TG-43 엔진으로 다시 계산해 비교한다.
+"""TPS dose verification — recompute the BT dose calculated by the TPS (Oncentra etc.) with the in-house TG-43 engine and compare.
 
-같은 RTPLAN(dwell 위치·시간, 선원 세기)으로 계산한 두 값을 세 가지로 본다.
-  1) 점 선량   : RTPLAN의 dose reference point (A점, ICRU 직장점 등)
-  2) DVH 지표  : 구조물 복셀에서 TPS 3D 선량 격자 값 vs TG-43 값 (D90, D98, D2cm3, D0.1cm3)
-  3) 선량 분포 : TPS 격자의 임상 선량 범위(처방의 50~300 %) 복셀에서 점별 차이
+The two values computed from the same RTPLAN (dwell positions and times, source strength) are examined in three ways.
+  1) Point dose        : dose reference points of the RTPLAN (point A, ICRU rectal point, etc.)
+  2) DVH metrics       : TPS 3D dose grid values vs TG-43 values at the structure voxels (D90, D98, D2cm3, D0.1cm3)
+  3) Dose distribution : point-by-point difference at voxels in the clinical dose range of the TPS grid (50-300 % of the prescription)
 
-TPS와 이 엔진은 둘 다 TG-43 형식이지만 선원 자료표(g(r), F(r, θ), Λ)의 출처가 다를 수 있어
-1~2 % 안팎의 차이는 정상이다. 그보다 크면 선원 세기·기준일, 선원 모델, dwell 방향을 의심한다.
+Both the TPS and this engine use the TG-43 formalism, but the origins of their source data tables (g(r), F(r, θ), Λ) may differ, so
+a difference of around 1-2 % is normal. If it is larger, suspect the source strength / reference date, the source model, or the dwell direction.
 """
 
 from __future__ import annotations
@@ -21,13 +21,13 @@ from brachyplan.qa.point_check import check_dose_points, check_structure_volumes
 from .ebrt import load_rtdose
 
 DEFAULTS = {
-    "point_tolerance_pct": 2.0,       # 점 선량 허용 차이
-    "dvh_tolerance_pct": 3.0,         # DVH 지표 허용 차이
-    "local_tolerance_pct": 5.0,       # 분포 비교: 점별 허용 차이
-    "local_pass_rate_pct": 95.0,      # 분포 비교: 허용 차이 안에 들어야 하는 복셀 비율
-    "range_pct_of_rx": [50.0, 300.0],  # 분포 비교에 쓰는 선량 범위 (처방 대비 %)
+    "point_tolerance_pct": 2.0,       # point dose tolerance
+    "dvh_tolerance_pct": 3.0,         # DVH metric tolerance
+    "local_tolerance_pct": 5.0,       # distribution comparison: point-by-point tolerance
+    "local_pass_rate_pct": 95.0,      # distribution comparison: fraction of voxels that must be within tolerance
+    "range_pct_of_rx": [50.0, 300.0],  # dose range used for the distribution comparison (% of prescription)
     "max_points": 60000,
-    "volume_tolerance_pct": 5.0,      # 구조물 부피: 윤곽(폴리곤) 부피와 계산 격자 부피의 허용 차이
+    "volume_tolerance_pct": 5.0,      # structure volume: tolerance between the contour (polygon) volume and the calculation-grid volume
 }
 
 
@@ -36,7 +36,7 @@ def _pct(a: float, b: float) -> float:
 
 
 def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict:
-    """fraction(FractionPlan)의 TPS 선량을 TG-43으로 재계산해 비교한다. 결과는 JSON으로 쓸 수 있는 dict."""
+    """Recompute the TPS dose of a fraction (FractionPlan) with TG-43 and compare. The result is a JSON-serializable dict."""
     opt = {**DEFAULTS, **((cfg.raw.get("tps_check") if cfg is not None else None) or {})}
     ctx = fraction.ctx
     plan, t, rx = ctx.plan, ctx.clinical_t, float(ctx.prescription_gy)
@@ -49,7 +49,7 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
     }
     checks: list[bool] = []
 
-    # --- 1) 점 선량 -----------------------------------------------------------
+    # --- 1) Point dose --------------------------------------------------------
     res, _ = check_dose_points(ctx.calc, plan, ctx.sk, opt["point_tolerance_pct"])
     for r in res:
         ok = bool(abs(r.diff_pct) <= opt["point_tolerance_pct"])
@@ -59,7 +59,7 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
     if not res:
         out["notes"].append("RTPLAN에 TPS 점 선량(dose reference)이 없어 점 비교는 하지 않았습니다.")
 
-    # --- TPS 3D 선량 격자 -----------------------------------------------------
+    # --- TPS 3D dose grid -----------------------------------------------------
     if rtdose_paths is None:
         from .case import scan_dicom
         rtdose_paths = scan_dicom(fraction.folder, recursive=False)["RTDOSE"] if fraction.folder else []
@@ -79,7 +79,7 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
     else:
         out["grid"] = {"shape": list(vol.array.shape), "spacing_mm": [round(float(v), 2) for v in vol.spacing],
                        "max_gy": round(vol.max, 1)}
-        # --- 2) DVH 지표 ------------------------------------------------------
+        # --- 2) DVH metrics ---------------------------------------------------
         vv = ctx.grid.voxel_volume_cm3
         targets = set(getattr(cfg, "targets", None) or ("HR_CTV", "GTV", "IR_CTV"))
         for name, idx in ctx.voxel_index.items():
@@ -90,8 +90,8 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
             tps_d = vol.sample(pts)
             is_target = name in targets or "CTV" in name.upper() or "GTV" in name.upper()
             if cover < 0.995:
-                # TPS 격자는 선원 주변만 담는다. OAR은 격자 밖(저선량) 부분을 TG-43 값으로 채워 비교한다.
-                # 가장 뜨거운 2 cm³가 모두 격자 안에 있을 때만 D2cm³ 비교가 성립한다.
+                # The TPS grid covers only the vicinity of the source. For OARs, the part outside the grid (low dose) is filled with TG-43 values for the comparison.
+                # The D2cm³ comparison is valid only when the hottest 2 cm³ lies entirely inside the grid.
                 hi_idx = (vol.array.shape[2] - 1, vol.array.shape[1] - 1, vol.array.shape[0] - 1)
                 ijk = (pts - vol.origin) / vol.spacing
                 inside = np.all((ijk >= 0) & (ijk <= np.array(hi_idx)), axis=1)
@@ -109,7 +109,7 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
             for label, tps, calc in pairs:
                 d = _pct(calc, tps)
                 ok = bool(abs(d) <= opt["dvh_tolerance_pct"])
-                # D0.1cm³는 몇 복셀로 정해져 보간 차이에 민감하다: 참고값으로만 본다
+                # D0.1cm³ is determined by a few voxels and is sensitive to interpolation differences: treated as a reference value only
                 gated = label != "D0.1cm³"
                 row["metrics"].append({"metric": label, "tps_gy": round(float(tps), 2), "calc_gy": round(float(calc), 2),
                                        "diff_pct": round(d, 2), "ok": ok, "gated": gated})
@@ -117,7 +117,7 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
                     checks.append(ok)
             out["structures"].append(row)
 
-        # --- 3) 선량 분포 -----------------------------------------------------
+        # --- 3) Dose distribution ---------------------------------------------
         lo, hi = (rx * float(v) / 100.0 for v in opt["range_pct_of_rx"])
         sel = np.flatnonzero((vol.array >= lo) & (vol.array <= hi))
         if len(sel):
@@ -141,8 +141,8 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
             }
             checks.append(ok)
 
-    # --- 4) 구조물 부피: 윤곽에서 직접 구한 부피 vs 계산 격자(복셀)로 만든 부피 ------
-    # 격자화가 구조물을 제대로 담았는지 본다 (DVH 지표의 전제). 판정에는 넣지 않고 경고만 한다.
+    # --- 4) Structure volume: volume obtained directly from the contours vs volume built from the calculation grid (voxels) ------
+    # Checks whether the rasterization captured the structure properly (a premise of the DVH metrics). Not part of the verdict; warning only.
     out["volumes"] = []
     try:
         from .case import scan_dicom as _scan
@@ -159,7 +159,7 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
                     out["notes"].append(f"{name}: 계산 격자의 부피가 윤곽 부피와 {diff:+.1f} % 다릅니다 — "
                                         f"윤곽(구멍·끝 슬라이스)을 확인하십시오. 같은 장기로 묶인 윤곽이 "
                                         f"여러 개면(이름 별칭 합침) 그만큼 크게 나옵니다.")
-    except Exception as e:                                   # 부가 검사이므로 실패해도 선량 비교는 남긴다
+    except Exception as e:                                   # an auxiliary check, so the dose comparison is kept even if it fails
         out["notes"].append(f"구조물 부피 검사를 하지 못했습니다: {type(e).__name__}: {e}")
 
     if checks:
@@ -168,7 +168,7 @@ def tps_check(fraction, cfg=None, rtdose_paths: list[str] | None = None) -> dict
 
 
 def format_report(r: dict) -> str:
-    """콘솔용 요약."""
+    """Summary for the console."""
     tol = r["tolerance"]
     lines = [f"TPS 선량 검증 (TG-43, 선원 {r['source_model'] or '?'}, Sk {r['sk_u']} U) — "
              + {"pass": "일치", "fail": "차이 있음", "none": "비교할 TPS 선량 없음"}[r["status"]]]
@@ -198,7 +198,7 @@ def format_report(r: dict) -> str:
     return "\n".join(lines)
 
 
-if __name__ == "__main__":      # python -m ebrtbt.tps_check <케이스 폴더> [fraction]
+if __name__ == "__main__":      # python -m ebrtbt.tps_check <case folder> [fraction]
     import sys
 
     from .case import find_case, load_fraction

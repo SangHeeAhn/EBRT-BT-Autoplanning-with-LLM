@@ -1,16 +1,16 @@
-"""에이전트 루프 — observe → analyze → update 반복.
+"""Agent loop — repeat observe → analyze → update.
 
-    theta_0 (초기 가중치)
+    theta_0 (initial weights)
     repeat:
-        t       = optimize(problem with theta)      <- 결정론적, 볼록, 전역최적
-        metrics = evaluate(t)                       <- kernel만 쓰므로 1초 미만
+        t       = optimize(problem with theta)      <- deterministic, convex, global optimum
+        metrics = evaluate(t)                       <- uses only the kernel, so under 1 s
         score   = score_plan(metrics, goals)
         memory.add(...)
-        if 수렴: break
-        theta   = guard(planner.propose(...))       <- LLM (또는 휴리스틱)
+        if converged: break
+        theta   = guard(planner.propose(...))       <- LLM (or heuristic)
 
-최종적으로 **메모리에 기록된 best plan**을 반환한다. 마지막 반복이 아니라
-best를 쓰므로, LLM이 도중에 나쁜 제안을 해도 결과가 나빠지지 않는다.
+In the end the **best plan recorded in memory** is returned. Because the best is used rather than
+the last iteration, a bad proposal from the LLM along the way does not worsen the result.
 """
 
 from __future__ import annotations
@@ -45,15 +45,15 @@ class AgentResult:
     n_reverts: int = 0
     revert_iterations: list[int] = field(default_factory=list)
     proposals: list[Proposal] = field(default_factory=list)
-    # --- 시간 분해 (초) ---------------------------------------------------
-    # "최적화가 느리다"는 오인을 막기 위해 어디서 시간이 갔는지 나눠 둔다.
-    t_optimize_s: float = 0.0     # 볼록 최적화 (결정론적)
-    t_evaluate_s: float = 0.0     # DVH 평가 + 점수
-    t_propose_s: float = 0.0      # 제안 (LLM 호출 또는 휴리스틱)
-    n_propose_calls: int = 0      # 실제 LLM 호출 횟수 (재시도 포함)
+    # --- Time breakdown (seconds) -----------------------------------------
+    # To prevent the misreading "the optimization is slow", split out where the time went.
+    t_optimize_s: float = 0.0     # convex optimization (deterministic)
+    t_evaluate_s: float = 0.0     # DVH evaluation + score
+    t_propose_s: float = 0.0      # proposal (LLM call or heuristic)
+    n_propose_calls: int = 0      # actual number of LLM calls (including retries)
 
     def timing_lines(self) -> list[str]:
-        """사람이 읽을 시간 분해표."""
+        """Human-readable time breakdown table."""
         other = max(self.elapsed_s - self.t_optimize_s
                     - self.t_evaluate_s - self.t_propose_s, 0.0)
         rows = [("볼록 최적화", self.t_optimize_s),
@@ -98,19 +98,19 @@ def run_agent(
     log=print,
     postprocess=None,
 ) -> AgentResult:
-    """에이전트 루프 실행.
+    """Run the agent loop.
 
-    회귀 복구 (revert_margin / trust_factor)
+    Regression recovery (revert_margin / trust_factor)
     ---------------------------------------
-    실제 LLM 실행에서 관측된 문제: 모든 필수 목표를 충족한 plan을 얻은 뒤
-    "OAR에 여유가 있으니 표적을 더 밀자"며 가중치를 과하게 움직여 plan을
-    무너뜨리고, 남은 반복을 회복에 낭비했다.
+    Problem observed in real LLM runs: after obtaining a plan that met every mandatory goal,
+    it reasoned "the OARs have margin, so let's push the target harder", moved the weights too far,
+    wrecked the plan, and wasted the remaining iterations on recovery.
 
-    대응 두 가지
-      1) 점수가 최고 기록보다 revert_margin 이상 떨어지면 **최선 파라미터로
-         되돌린 뒤** 다음 제안을 받는다. 나쁜 상태 위에 쌓지 않는다.
-      2) 필수 목표를 이미 충족한 상태에서는 가중치 변경 폭을 trust_factor 배
-         이내로 제한한다 (planner.apply_trust_region).
+    Two countermeasures
+      1) If the score drops by revert_margin or more below the best so far, **revert to the best
+         parameters** and then take the next proposal. Do not build on a bad state.
+      2) Once the mandatory goals are met, the weight change is limited to within trust_factor
+         times the current value (planner.apply_trust_region).
     """
     memory = Memory()
     proposals: list[Proposal] = []
@@ -129,7 +129,7 @@ def run_agent(
         _t = time.perf_counter()
         r = optimize_dwell_times(problem, t0=t0)
         if postprocess is not None:
-            # [ebrtbt 추가] 최적화 해에 결정론적 후처리(예: 표적 D90 정규화)를 적용한다.
+            # [ebrtbt addition] Apply deterministic post-processing (e.g. target D90 normalization) to the optimization solution.
             r.t = np.asarray(postprocess(r.t), dtype=float)
         t_opt = time.perf_counter() - _t
         t_opt_total += t_opt
@@ -170,16 +170,16 @@ def run_agent(
         if it == max_iter:
             break
 
-        # --- 회귀 복구 -------------------------------------------------------
-        # **이미 필수 목표를 모두 충족한 plan을 갖고 있을 때만** 되돌린다.
+        # --- Regression recovery -------------------------------------------------
+        # Revert **only when we already hold a plan that meets every mandatory goal.**
         #
-        # 수렴 전 단계의 점수 하락은 탐색의 일부다. 그때까지 되돌리면
-        # (a) 결정론적 플래너가 같은 제안을 반복해 교착에 빠지고,
-        # (b) 하락을 거쳐 도달했을 더 좋은 해를 놓친다.
-        # 실측: 무조건 되돌리게 했더니 99.86에 도달하던 것이 91.22에서 멈췄다.
+        # A score drop before convergence is part of the search. Reverting even then
+        # (a) makes the deterministic planner repeat the same proposal and deadlock, and
+        # (b) misses the better solution that would have been reached through the drop.
+        # Measured: with unconditional reverting, a run that used to reach 99.86 stopped at 91.22.
         #
-        # 되돌린 뒤에는 base가 acceptable이므로 trust region(2배 제한)이 걸린다.
-        # 따라서 다음 제안은 직전과 다른 폭이 되어 교착이 풀린다.
+        # After reverting, base is acceptable, so the trust region (2x limit) applies.
+        # The next proposal therefore has a different step size from the last one and the deadlock is broken.
         status_note = ""
         base_score = sc
         regressed = best.acceptable_step and (
@@ -202,14 +202,14 @@ def run_agent(
                 log(f"      [복구] #{best.iteration} 파라미터로 되돌림 "
                     f"({sc.total:.1f} -> {best.score:.1f})")
 
-        # 필수 목표를 충족한 상태라면 변경 폭과 항목 수를 모두 좁힌다
+        # if the mandatory goals are met, narrow both the change size and the number of items
         ok_now = base_score.acceptable
         max_change = trust_factor if ok_now else 0.0
         max_adj = max_adjustments_when_ok if ok_now else 0
 
         _t = time.perf_counter()
         if planner.client is not None and not getattr(planner, "llm_disabled", False):
-            # 응답을 기다리는 동안 로그가 멈춘 것처럼 보이지 않도록
+            # so the log does not look frozen while waiting for the response
             print(f"      LLM 제안 요청 중… (응답 대기 최대 {planner.client.timeout_s:.0f}s)",
                   flush=True)
         pending = planner.propose(
@@ -230,8 +230,8 @@ def run_agent(
         proposals.append(pending)
         if verbose:
             tag = "LLM" if pending.source == "llm" else "휴리스틱"
-            # 호출이 2회면 스키마 시도가 실패해 재시도한 것이다 — 그 한 번이
-            # reasoning 모델에서는 통째로 낭비다. 눈에 보이게 남긴다.
+            # Two calls means the schema attempt failed and was retried — that one call is
+            # a complete waste with reasoning models. Leave it visible.
             extra = (f" ({pending.n_calls}회 호출)" if pending.n_calls > 1 else "")
             log(f"      [{tag} {t_prop:.1f}s{extra}] {pending.reasoning[:120]}")
             for n in pending.clipped:
@@ -243,7 +243,7 @@ def run_agent(
         try:
             problem.set_weights(pending.params)
         except (KeyError, ValueError) as e:
-            # sanitize를 통과했는데도 거부되면 그 제안은 버리고 계속한다
+            # if it is rejected even after passing sanitize, discard that proposal and continue
             if verbose:
                 log(f"      [안전장치] 제안 거부: {e}")
             pending = None

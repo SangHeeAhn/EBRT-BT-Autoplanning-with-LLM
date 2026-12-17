@@ -1,12 +1,12 @@
-"""DICOM 로딩 — CT / RTSTRUCT / RTPLAN / RTDOSE.
+"""DICOM loading — CT / RTSTRUCT / RTPLAN / RTDOSE.
 
-좌표계 정책
+Coordinate system policy
 -----------
-본 패키지는 **DICOM 환자 좌표계(mm)** 를 내부 표준으로 사용한다.
-RTPLAN의 ControlPoint3DPosition, RTSTRUCT의 ContourData, CT의
-ImagePositionPatient가 모두 같은 Frame of Reference를 공유하므로
-별도 변환 없이 그대로 쓸 수 있다. (pyTG43은 IEC 61217로 변환하지만,
-TG-43은 선원 국소 좌표계만 필요하므로 전역 좌표계 선택은 무관하다.)
+This package uses the **DICOM patient coordinate system (mm)** as its internal standard.
+ControlPoint3DPosition of RTPLAN, ContourData of RTSTRUCT and
+ImagePositionPatient of CT all share the same Frame of Reference, so
+they can be used as is without any conversion. (pyTG43 converts to IEC 61217, but
+TG-43 only needs the source-local coordinate system, so the choice of global coordinate system is irrelevant.)
 """
 
 from __future__ import annotations
@@ -21,17 +21,17 @@ import pydicom
 
 
 # ---------------------------------------------------------------------------
-# 자료구조
+# Data structures
 # ---------------------------------------------------------------------------
 @dataclass
 class CTGeometry:
-    """CT 시리즈의 기하 정보. 선량 그리드 정의와 구조물 rasterize에 쓰인다."""
+    """Geometry of a CT series. Used to define the dose grid and to rasterize structures."""
 
-    origin: np.ndarray          # (3,) 첫 슬라이스 ImagePositionPatient [mm]
+    origin: np.ndarray          # (3,) ImagePositionPatient of the first slice [mm]
     spacing: np.ndarray         # (3,) (dx, dy, dz) [mm]
     shape: tuple[int, int, int]  # (nz, ny, nx)
-    z_positions: np.ndarray     # (nz,) 오름차순 슬라이스 z [mm]
-    hu: np.ndarray | None = None  # (nz, ny, nx) HU. load_pixels=False면 None
+    z_positions: np.ndarray     # (nz,) slice z in ascending order [mm]
+    hu: np.ndarray | None = None  # (nz, ny, nx) HU. None when load_pixels=False
 
     def voxel_volume_cm3(self) -> float:
         return float(np.prod(self.spacing)) / 1000.0
@@ -39,11 +39,11 @@ class CTGeometry:
 
 @dataclass
 class Dwell:
-    """단일 dwell position."""
+    """A single dwell position."""
 
-    position: np.ndarray   # (3,) [mm], DICOM 환자 좌표
+    position: np.ndarray   # (3,) [mm], DICOM patient coordinates
     time_s: float
-    axis: np.ndarray       # (3,) 단위벡터, 선원 장축 근사
+    axis: np.ndarray       # (3,) unit vector, approximation of the source long axis
     channel: int
 
 
@@ -63,7 +63,7 @@ class PlanInfo:
         return float(sum(d.time_s for d in self.dwells))
 
     def sk_at(self, when: datetime | None) -> float:
-        """붕괴보정된 air-kerma strength [U]."""
+        """Decay-corrected air-kerma strength [U]."""
         if when is None or self.ref_date is None:
             return self.sk_ref
         days = (when - self.ref_date).total_seconds() / 86400.0
@@ -71,7 +71,7 @@ class PlanInfo:
 
 
 # ---------------------------------------------------------------------------
-# 유틸
+# Utilities
 # ---------------------------------------------------------------------------
 def _parse_dt(date_value, time_value=None) -> datetime | None:
     if not date_value:
@@ -91,7 +91,7 @@ def _parse_dt(date_value, time_value=None) -> datetime | None:
 
 
 def find_files(case_dir: str) -> dict[str, list[str]]:
-    """디렉토리에서 modality별 파일 경로를 찾는다 (파일명이 아닌 태그 기준)."""
+    """Find the file paths per modality in a directory (by tag, not by file name)."""
     out: dict[str, list[str]] = {"CT": [], "RTSTRUCT": [], "RTPLAN": [], "RTDOSE": []}
     for path in sorted(glob.glob(os.path.join(case_dir, "*.dcm"))):
         try:
@@ -105,7 +105,7 @@ def find_files(case_dir: str) -> dict[str, list[str]]:
 
 
 # ---------------------------------------------------------------------------
-# 로더
+# Loaders
 # ---------------------------------------------------------------------------
 def load_ct(paths: list[str], load_pixels: bool = False) -> CTGeometry:
     if not paths:
@@ -151,7 +151,7 @@ def load_ct(paths: list[str], load_pixels: bool = False) -> CTGeometry:
 
 
 def load_plan(path: str, rtdose_path: str | None = None) -> PlanInfo:
-    """RTPLAN에서 dwell / 선원 정보를 추출. RTDOSE가 있으면 dose point도 붙인다."""
+    """Extract dwell / source information from the RTPLAN. If an RTDOSE exists, dose points are attached as well."""
     rp = pydicom.dcmread(path)
 
     if not hasattr(rp, "SourceSequence") or len(rp.SourceSequence) == 0:
@@ -170,12 +170,12 @@ def load_plan(path: str, rtdose_path: str | None = None) -> PlanInfo:
             total_time = float(ch.ChannelTotalTime)
             final_w = float(ch.FinalCumulativeTimeWeight)
             if final_w <= 0:
-                continue          # 가중치 정보가 없으면 시간을 복원할 수 없다
-            # ChannelTotalTime == 0 인 채널(전 dwell time 0)도 **건너뛰지 않는다.**
-            # 위치는 유효하고, 내보낸 RTPLAN을 다시 읽을 때 dwell 개수가
-            # 달라지면 안 되기 때문이다 (rtplan_writer 왕복 검증).
+                continue          # without weight information the times cannot be recovered
+            # Channels with ChannelTotalTime == 0 (all dwell times 0) are **not skipped** either.
+            # Their positions are valid, and the number of dwells must not change when an
+            # exported RTPLAN is read back (rtplan_writer round-trip check).
             positions, times = [], []
-            # control point는 (도착, 출발) 쌍. 홀수 개면 마지막은 무시.
+            # Control points come in (arrival, departure) pairs. With an odd count the last one is ignored.
             for i in range(0, len(cps) - 1, 2):
                 p = np.asarray(cps[i].ControlPoint3DPosition, dtype=float)
                 w0 = float(cps[i].CumulativeTimeWeight)
@@ -210,13 +210,13 @@ def load_plan(path: str, rtdose_path: str | None = None) -> PlanInfo:
         ref_date=ref_date, n_fractions=n_fx, fraction_dose_gy=fx_dose,
     )
 
-    # RTPLAN의 DoseReferenceSequence = TPS가 계산한 point 선량
+    # DoseReferenceSequence of RTPLAN = point doses computed by the TPS
     for dref in rp.get("DoseReferenceSequence", []):
         name = str(getattr(dref, "DoseReferenceDescription", "")).strip()
         if name and "TargetPrescriptionDose" in dref:
             info.dose_point_tps[name] = float(dref.TargetPrescriptionDose)
 
-    # RTDOSE의 ROI = dose point 좌표
+    # ROIs of RTDOSE = dose point coordinates
     if rtdose_path:
         rd = pydicom.dcmread(rtdose_path)
         names = {int(s.ROINumber): str(s.ROIName).strip()
@@ -231,20 +231,20 @@ def load_plan(path: str, rtdose_path: str | None = None) -> PlanInfo:
 
 
 def dose_grid_present(rtdose_path: str) -> bool:
-    """RTDOSE에 실제 3D dose grid가 들어 있는지 확인."""
+    """Check whether the RTDOSE actually contains a 3D dose grid."""
     rd = pydicom.dcmread(rtdose_path, stop_before_pixels=True)
     return "PixelData" in rd or "GridFrameOffsetVector" in rd
 
 
 def check_frame_of_reference(files: dict[str, list[str]]) -> tuple[dict[str, str], list[str]]:
-    """modality별 FrameOfReferenceUID를 모아 불일치를 찾는다.
+    """Collect the FrameOfReferenceUID per modality and find mismatches.
 
-    RTSTRUCT/RTPLAN/RTDOSE가 같은 FoR을 공유해야 선량-구조물 계산이 성립한다.
-    CT가 다른 FoR이면 등록(registration) 없이는 CT를 함께 쓸 수 없다.
+    RTSTRUCT/RTPLAN/RTDOSE must share the same FoR for dose-structure calculations to hold.
+    If the CT has a different FoR, the CT cannot be used together with them without registration.
 
     Returns
     -------
-    (modality -> FoR UID, 경고 메시지 리스트)
+    (modality -> FoR UID, list of warning messages)
     """
     fors: dict[str, str] = {}
     for mod, paths in files.items():

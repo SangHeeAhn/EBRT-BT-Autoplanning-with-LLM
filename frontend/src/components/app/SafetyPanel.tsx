@@ -1,4 +1,4 @@
-// dwell time 변경의 안전 점검 카드와, 수동 입력·대조용 표
+// Safety check card for dwell time changes, and the table for manual entry and cross-checking
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState } from "react"
 import { Download, Printer, X } from "lucide-react"
@@ -19,7 +19,7 @@ export function LevelPill({ level }: { level: string }) {
   return <span className={cn("rounded-full px-2.5 py-0.5 text-[0.8rem] font-medium", cls)}>{text}</span>
 }
 
-/** 시간 변경 점검 목록. 선량 판정(EMBRACE)과 별개로, 시간이 지나치게 바뀌지 않았는지 본다. */
+/** Checklist for time changes. Separately from the dose verdict (EMBRACE), it checks that the times have not changed excessively. */
 export function SafetyList({ safety }: { safety: any }) {
   if (!safety?.items) return null
   return <ul className="space-y-1.5 text-[0.9rem]">{safety.items.map((it: any) =>
@@ -48,7 +48,7 @@ function csv(s: SheetData) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${s.caseId}_fx${s.fx}_dwell_times.csv`; a.click(); URL.revokeObjectURL(a.href)
 }
 
-/** 인쇄용 새 창. 화면 스타일과 무관하게 흑백으로 읽기 쉽게 만든다. */
+/** New window for printing. Made easy to read in black and white, independent of the screen styles. */
 function print(s: SheetData) {
   const rows = rowsOf(s), chs = [...new Set(rows.map((r) => r.ch))]
   const esc = (x: any) => String(x).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]!))
@@ -71,7 +71,7 @@ function print(s: SheetData) {
   w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300)
 }
 
-/** 수동 입력·대조용 표. 카테터별로 나누고 최종 시간을 크게 보여 준다. */
+/** Table for manual entry and cross-checking. Split by catheter, with the final times shown large. */
 export function ManualSheet({ data, onClose }: { data: SheetData; onClose: () => void }) {
   const [onlyChanged, setOnly] = useState(false)
   const rows = rowsOf(data), chs = [...new Set(rows.map((r) => r.ch))]

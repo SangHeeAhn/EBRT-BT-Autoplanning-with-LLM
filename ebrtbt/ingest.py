@@ -1,16 +1,16 @@
-"""DICOM 자동 분류 — 뒤섞인 파일을 케이스 폴더 구조로 정리한다.
+"""Automatic DICOM classification — sorts mixed files into the case folder structure.
 
-파일명이나 폴더명은 보지 않고 DICOM 태그만 본다.
+File and folder names are ignored; only DICOM tags are used.
 
-  1) 환자(PatientID)별로 나눈다.
-  2) 같은 Frame of Reference(= 같은 촬영 세션)끼리 묶는다.
-  3) 묶음에 brachy RTPLAN이 있으면 BT fraction, 외부조사 RTPLAN이나 그 RTDOSE가
-     있으면 EBRT로 본다. RTDOSE는 참조하는 RTPLAN을 따라간다.
-  4) BT fraction은 계획 날짜·시각 순으로 fx1, fx2, ... 번호를 붙인다. 이미 정리된
-     케이스에 새 묶음이 들어오면 다음 번호로 추가한다.
+  1) Split by patient (PatientID).
+  2) Group files with the same Frame of Reference (= same imaging session).
+  3) A group containing a brachy RTPLAN is a BT fraction; one containing an external-beam RTPLAN or its RTDOSE
+     is treated as EBRT. An RTDOSE follows the RTPLAN it references.
+  4) BT fractions are numbered fx1, fx2, ... in order of plan date and time. When a new group arrives for an
+     already organized case, it is added under the next number.
 
-케이스 폴더 이름은 PatientID의 해시다 (경로와 로그에 등록번호를 남기지 않기 위해).
-화면에 보여줄 ID는 case.json의 patient_label에 둔다.
+The case folder name is a hash of the PatientID (so that no registration number is left in paths or logs).
+The ID to show on screen is kept in patient_label of case.json.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ TAGS = ["Modality", "PatientID", "PatientName", "FrameOfReferenceUID", "SOPInsta
         "ReferencedStructureSetSequence", "DoseSummationType", "NumberOfFrames",
         "FractionGroupSequence", "SeriesDescription"]
 IMAGE = ("CT", "MR")
-# DICOM이 아닌 것이 분명한 확장자. 그 밖의 파일은 모두 읽어 본다 — TPS가 내보낸 파일은
-# "CT.1.2.840.....123"처럼 UID가 이름이라 확장자로는 가릴 수 없다.
+# Extensions that are clearly not DICOM. Every other file is read and tried — files exported by a TPS are named
+# by UID, like "CT.1.2.840.....123", so they cannot be told apart by extension.
 NOT_DICOM = {".json", ".txt", ".png", ".jpg", ".jpeg", ".bmp", ".npz", ".npy", ".py", ".pyc",
              ".md", ".csv", ".xml", ".pdf", ".zip", ".7z", ".log", ".ini", ".db", ".html",
              ".htm", ".css", ".js", ".tmp", ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".exe",
@@ -55,10 +55,10 @@ class Item:
     patient_id: str
     sop_uid: str
     for_uid: str = ""
-    kind: str = ""              # RTPLAN: "brachy" | "ebrt" ;  RTDOSE: 참조 plan의 kind (나중에 채움)
+    kind: str = ""              # RTPLAN: "brachy" | "ebrt" ;  RTDOSE: kind of the referenced plan (filled in later)
     ref_plan_uid: str = ""
     ref_struct_uid: str = ""
-    when: str = ""              # 정렬용 날짜시각 문자열
+    when: str = ""              # date-time string for sorting
     label: str = ""
     has_grid: bool = False
 
@@ -105,7 +105,7 @@ class CaseReport:
     added: int = 0
     skipped: int = 0
     ebrt_files: int = 0
-    fractions: dict[int, int] = field(default_factory=dict)       # fx -> 이번에 더한 파일 수
+    fractions: dict[int, int] = field(default_factory=dict)       # fx -> number of files added this time
     new_fractions: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -127,7 +127,7 @@ def _copy(it: Item, folder: Path, rep: CaseReport, move: bool) -> None:
 
 
 def _keep_latest(folder: Path, modality: str, items: list[Item]) -> None:
-    """한 fraction에 RTPLAN/RTSTRUCT가 여러 개면 최신 것만 남기고 superseded/로 옮긴다."""
+    """If a fraction has several RTPLAN/RTSTRUCT files, keep only the latest and move the rest to superseded/."""
     files = sorted(folder.glob(f"{modality}_*.dcm"))
     if len(files) <= 1:
         return
@@ -147,23 +147,23 @@ def _keep_latest(folder: Path, modality: str, items: list[Item]) -> None:
 
 def ingest(source: str | Path, data_root: str | Path, move: bool = False,
            merge_patients: bool = False) -> list[CaseReport]:
-    """source 아래의 모든 DICOM을 data_root/<case>/... 로 정리한다.
+    """Sort every DICOM under source into data_root/<case>/... .
 
-    merge_patients: EBRT와 BT의 PatientID가 서로 다르게 내보내진 경우, 모든 파일을
-    한 환자로 본다 (가장 많이 나온 PatientID를 쓴다).
+    merge_patients: when EBRT and BT were exported with different PatientIDs, treat all files as
+    one patient (the most frequent PatientID is used).
     """
     source, data_root = Path(source), Path(data_root)
     dr = data_root.resolve()
-    # source가 data_root를 품고 있을 때만 그 안(이미 정리된 케이스)을 건너뛴다.
-    # source 자체가 data_root 안의 원본 폴더이면 사용자가 지정한 것이므로 그대로 읽는다.
+    # Skip its contents (already organized cases) only when source contains data_root.
+    # If source itself is an original folder inside data_root, the user specified it, so read it as is.
     inside = dr == source.resolve() or dr in source.resolve().parents
     items = [it for p in sorted(source.rglob("*"))
              if maybe_dicom(p)
              and (inside or (dr != p.resolve().parent and dr not in p.resolve().parents))
              and (it := read_item(p)) is not None]
     if merge_patients and items:
-        # brachy RTPLAN의 PatientID를 우선한다. EBRT를 익명화해 내보낸 기관에서는 모든 환자의
-        # EBRT가 같은 ID를 가져, 파일 수가 많은 쪽을 고르면 서로 다른 환자가 한 케이스로 합쳐진다.
+        # Prefer the PatientID of the brachy RTPLAN. At institutions that export EBRT anonymized, every patient's
+        # EBRT carries the same ID, so picking the side with more files would merge different patients into one case.
         ids = [it.patient_id for it in items if it.modality == "RTPLAN" and it.kind == "brachy"]
         if len(set(ids)) > 1:
             raise ValueError("brachy RTPLAN의 PatientID가 2가지 이상입니다 — 환자별 폴더를 따로 지정하십시오.")
@@ -188,7 +188,7 @@ def ingest(source: str | Path, data_root: str | Path, move: bool = False,
 
         plans = {i.sop_uid: i for i in its if i.modality == "RTPLAN"}
         structs = {i.sop_uid: i for i in its if i.modality == "RTSTRUCT"}
-        for p in plans.values():                      # FoR이 없는 plan은 참조 RTSTRUCT를 따라간다
+        for p in plans.values():                      # a plan without a FoR follows its referenced RTSTRUCT
             if not p.for_uid and p.ref_struct_uid in structs:
                 p.for_uid = structs[p.ref_struct_uid].for_uid
         for d in (i for i in its if i.modality == "RTDOSE"):
@@ -219,7 +219,7 @@ def ingest(source: str | Path, data_root: str | Path, move: bool = False,
                 if for_uid not in ing["ebrt_for"]:
                     ing["ebrt_for"].append(for_uid)
             else:
-                # 계획이 없는 영상·구조물 묶음: RTDOSE(3D 격자)가 있으면 EBRT로 본다
+                # image/structure group without a plan: treat it as EBRT if it has an RTDOSE (3D grid)
                 if any(i.modality == "RTDOSE" and i.has_grid for i in g):
                     for it in g:
                         _copy(it, root / "ebrt", rep, move)

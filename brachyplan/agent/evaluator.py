@@ -1,35 +1,35 @@
-"""임상 목표 정의, plan 스코어링, LLM에게 줄 자연어 피드백 생성.
+"""Clinical goal definitions, plan scoring, and generation of natural-language feedback for the LLM.
 
-스코어 설계
+Score design
 -----------
-각 목표를 0~1 부분점수로 환산해 가중평균한다 (백분율로 보고).
+Each goal is converted to a partial score in 0-1 and combined as a weighted average (reported as a percentage).
 
-  최소 목표 (표적 D90 >= limit)
+  Minimum goal (target D90 >= limit)
       v >= limit           -> 1.0
-      v <  limit           -> v / limit        (선형, 0에서 0)
-  최대 목표 (OAR D2cc <= limit)
+      v <  limit           -> v / limit        (linear, 0 at 0)
+  Maximum goal (OAR D2cc <= limit)
       v <= limit           -> 1.0
       limit < v <= 2*limit -> (2*limit - v)/limit
       v >  2*limit         -> 0.0
 
-`hard=True` 목표를 위반하면 부분점수에 `HARD_VIOLATION_FACTOR`(0.25)를 곱한다.
+If a `hard=True` goal is violated, its partial score is multiplied by `HARD_VIOLATION_FACTOR` (0.25).
 
-  왜 필요한가 — 실측으로 확인한 문제
+  Why this is needed — a problem confirmed by measurement
   ---------------------------------
-  이 항이 없으면 한계를 1 % 넘긴 필수 목표의 부분점수가 0.99가 되어,
-  종합 점수가 99.85점으로 나온다. 에이전트 입장에서는 "거의 다 됐다"로 보여
-  위반을 고칠 유인이 사라진다. 실제로 mock 실행에서 Bowel이 0.9 % 초과인 채
-  8회 반복 내내 방치됐다. 필수 위반에 가파른 벌점을 주면 점수가 크게 떨어져
-  에이전트가 그것부터 처리한다.
+  Without this term, a required goal that exceeds its limit by 1 % gets a partial score of 0.99, and
+  the overall score comes out as 99.85. To the agent this looks like "almost done", so
+  the incentive to fix the violation disappears. In an actual mock run, Bowel stayed 0.9 % over its limit,
+  left untouched through all 8 iterations. A steep penalty on required-goal violations drops the score sharply, so
+  the agent deals with them first.
 
-  아울러 `PlanScore.acceptable`은 점수와 무관하게 위반 유무만 본다.
-  LLM이 점수를 올려 필수 제약을 거래하는 것을 막기 위해서다.
+  In addition, `PlanScore.acceptable` looks only at whether violations exist, regardless of the score.
+  This prevents the LLM from trading away required constraints to raise the score.
 
-수치 출처
+Source of the numbers
 ---------
-EMBRACE-II의 구체적 D2cm3 수치는 여기에 하드코딩하지 않는다.
-기본값은 **임상 plan의 실측값**을 상한으로 쓰고 (Phase 2와 동일한 방침),
-기관 프로토콜을 쓰려면 goals JSON을 넘긴다.
+Specific EMBRACE-II D2cm3 values are not hard-coded here.
+By default the **measured values of the clinical plan** are used as upper bounds (same policy as Phase 2);
+to use an institutional protocol, pass a goals JSON.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from dataclasses import asdict, dataclass
 
 TARGET_NAMES = ("GTV", "HR_CTV", "IR_CTV")
 
-# 필수(hard) 목표를 위반했을 때 부분점수에 곱하는 계수. 위 docstring 참조.
+# Factor multiplied into the partial score when a required (hard) goal is violated. See the docstring above.
 HARD_VIOLATION_FACTOR = 0.25
 
 
@@ -93,7 +93,7 @@ class GoalResult:
 
     @property
     def margin_pct(self) -> float:
-        """목표 대비 여유(+) 또는 초과(-) 비율 [%]."""
+        """Margin (+) or excess (-) relative to the goal, as a ratio [%]."""
         if not self.goal.limit:
             return 0.0
         d = (self.value - self.goal.limit) / self.goal.limit * 100.0
@@ -160,12 +160,12 @@ def goals_from_clinical(
     secondary: str | None = "IR_CTV",
     oars: tuple[str, ...] = ("Bladder", "Rectum", "Sigmoid", "Bowel", "Urethra", "Anus"),
 ) -> list[Goal]:
-    """임상 plan 실측값을 기준으로 목표 세트를 만든다.
+    """Build a goal set based on the measured values of the clinical plan.
 
-    - 표적 D90 >= 처방선량        : 필수 (실제 임상 요구)
-    - 표적 D90 >= 임상 plan 값    : 가점 (동등 이상인지)
-    - OAR D2cm3 <= 임상 plan 값   : 필수 (동등 이하인지)
-    - 부표적 D90 >= 임상 plan 값  : 가점
+    - target D90 >= prescription dose           : required (actual clinical requirement)
+    - target D90 >= clinical plan value         : bonus (whether equal or better)
+    - OAR D2cm3 <= clinical plan value          : required (whether equal or lower)
+    - secondary target D90 >= clinical plan value : bonus
     """
     goals: list[Goal] = [
         Goal(target, "D90_Gy", "min", prescription_gy, weight=3.0, hard=True),
@@ -196,7 +196,7 @@ def load_goals(path: str) -> list[Goal]:
 # ---------------------------------------------------------------------------
 def findings_text(score: PlanScore, metrics: dict[str, dict[str, float]],
                   max_items: int = 8) -> str:
-    """LLM이 읽을 문제점 요약. 위반이 큰 순서로 정렬한다."""
+    """Summary of the problems for the LLM to read. Sorted with the largest violations first."""
     misses = sorted((r for r in score.results if not r.ok),
                     key=lambda r: r.margin_pct)
     if not misses:
@@ -226,7 +226,7 @@ def findings_text(score: PlanScore, metrics: dict[str, dict[str, float]],
 
 def metrics_table(metrics: dict[str, dict[str, float]],
                   order: list[str] | None = None) -> str:
-    """LLM 프롬프트에 넣을 DVH 표 (토큰을 아끼려 필요한 열만)."""
+    """DVH table for the LLM prompt (only the needed columns, to save tokens)."""
     names = order or list(metrics)
     lines = [f"{'structure':<10}{'vol(cc)':>9}{'D90':>8}{'D98':>8}{'V150%':>8}{'D2cc':>8}"]
     for n in names:

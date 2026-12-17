@@ -1,15 +1,15 @@
-/* EBRT + BT 계획 검토 화면. 외부 글꼴·CDN을 쓰지 않는다 (내부망용). */
+/* EBRT + BT plan review screen. No external fonts or CDN are used (for intranet use). */
 :root {
-  --canvas: #0d1017;      /* 패널 뒤 바탕 */
-  --panel: #161b26;       /* 패널 */
-  --panel2: #1e2533;      /* 입력·눌린 면 */
+  --canvas: #0d1017;      /* background behind the panels */
+  --panel: #161b26;       /* panel */
+  --panel2: #1e2533;      /* inputs and pressed surfaces */
   --panel3: #283044;      /* hover */
   --line: #2a3245;
   --line-soft: #212839;
   --text: #e9edf5;
   --muted: #8b95aa;
-  --accent: #7c8cff;      /* 조작 요소 */
-  --ai-a: #5eead4;        /* 모델이 만든 것에만 쓰는 색 (청록 -> 남보라) */
+  --accent: #7c8cff;      /* controls */
+  --ai-a: #5eead4;        /* colour used only for things the model produced (teal -> indigo) */
   --ai-b: #818cf8;
   --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
   --radius: 14px; --radius-s: 9px;
@@ -30,7 +30,7 @@ body {
 ::-webkit-scrollbar-thumb:hover { background-color: #47516c; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ------------------------------------------------------------ 상단 */
+/* ------------------------------------------------------------ Top bar */
 header {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   padding: 10px 16px; flex-wrap: wrap;
@@ -51,7 +51,7 @@ header {
 .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px rgba(248, 113, 113, .18); }
 #queueText:not(:empty) { color: var(--ai-a); padding-right: 6px; }
 
-/* ------------------------------------------------------------ 배치 */
+/* ------------------------------------------------------------ Layout */
 main {
   flex: 1; min-height: 0; display: grid; gap: 10px; padding: 0 10px 10px;
   grid-template-columns: 272px minmax(420px, 1fr) 510px;
@@ -71,7 +71,7 @@ p { margin: 4px 0; }
 .muted { color: var(--muted); } .small { font-size: 11.5px; } .pad { padding: 18px; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
-/* ------------------------------------------------------------ 조작 요소 */
+/* ------------------------------------------------------------ Controls */
 button, select, input[type=number], input[type=text], textarea {
   background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: var(--radius-s); padding: 5px 10px; font: inherit;
@@ -84,7 +84,7 @@ button:disabled { opacity: .4; cursor: default; }
 button.primary { background: var(--accent); border-color: transparent; color: #0d1017; font-weight: 650; }
 button.primary:hover:not(:disabled) { background: #95a2ff; border-color: transparent; }
 button.danger { border-color: var(--bad); }
-/* 모델을 실행하는 버튼 하나만 그라데이션을 쓴다 */
+/* only the single button that runs the model uses a gradient */
 #bRun { background: var(--ai-grad); padding: 7px 14px 7px 12px; display: inline-flex; align-items: center; gap: 7px; }
 #bRun::before { content: ""; width: 14px; height: 14px; background: #0d1017;
   clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); }
@@ -96,7 +96,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 input[type=range] { accent-color: var(--accent); height: 4px; }
 progress { width: 100%; margin-top: 8px; height: 6px; accent-color: var(--ai-a); }
 
-/* ------------------------------------------------------------ 케이스 목록 */
+/* ------------------------------------------------------------ Case list */
 .caselist .case { margin-bottom: 14px; }
 .caselist .name { font-weight: 600; margin-bottom: 4px; font-size: 12.5px; color: var(--muted); }
 .fx {
@@ -116,7 +116,7 @@ progress { width: 100%; margin-top: 8px; height: 6px; accent-color: var(--ai-a);
 .badge.busy { color: var(--ai-a); background: rgba(94, 234, 212, .1); animation: breathe 1.6s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: .55; } }
 
-/* ------------------------------------------------------------ 뷰어 */
+/* ------------------------------------------------------------ Viewer */
 .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .tabs { display: flex; gap: 2px; padding: 3px; background: var(--panel2); border-radius: 99px; }
 .tab { border: 0; background: transparent; border-radius: 99px; padding: 5px 14px; color: var(--muted); }
@@ -140,7 +140,7 @@ progress { width: 100%; margin-top: 8px; height: 6px; accent-color: var(--ai-a);
 #sliceText { width: 160px; }
 #viewNote:empty { display: none; }
 
-/* ------------------------------------------------------------ 오른쪽 패널 */
+/* ------------------------------------------------------------ Right panel */
 #detail section { padding: 14px 16px; border-bottom: 1px solid var(--line-soft); }
 #detail section:last-child { border-bottom: 0; }
 #detail h3 { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -172,7 +172,7 @@ details[open] summary { color: var(--text); }
 pre.log { max-height: 220px; overflow: auto; background: var(--canvas); border-radius: var(--radius-s); padding: 10px; font: 11px/1.5 "Cascadia Mono", Consolas, monospace; margin: 6px 0 0; white-space: pre-wrap; }
 img.dvh { width: 100%; border-radius: var(--radius-s); margin-top: 6px; background: #fff; }
 
-/* 모델이 만든 결과: 왼쪽에 그라데이션 선, 설명은 말풍선 */
+/* Results produced by the model: gradient line on the left, explanation in a speech bubble */
 #detail section.ai { position: relative; background: linear-gradient(180deg, rgba(129, 140, 248, .07), transparent 70%); }
 #detail section.ai::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 3px; background: var(--ai-grad); }
 .ai h3 > :first-child { background: var(--ai-grad); -webkit-background-clip: text; background-clip: text; color: transparent; }

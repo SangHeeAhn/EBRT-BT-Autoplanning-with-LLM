@@ -26,7 +26,7 @@ export function StagePill({ f }: { f: any }) {
 export function NativeSelect({ className, ...p }: ComponentProps<"select">) {
   return <select {...p} className={cn("h-9 rounded-lg border border-input bg-background px-2 text-[0.95rem] outline-none transition-colors hover:bg-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/40 dark:bg-input/30", className)} />
 }
-/** 숫자 입력칸. 누르면 기존 값이 전체 선택돼 바로 새 숫자를 칠 수 있고, 다 지워도 값이 되살아나지 않는다. */
+/** Number input. Clicking selects the whole existing value so a new number can be typed right away, and the value does not come back when everything is deleted. */
 export function NumInput({ value, onCommit, ...p }: { value: number; onCommit: (v: number) => void } & Omit<ComponentProps<"input">, "value" | "onChange">) {
   const [draft, setDraft] = useState<string | null>(null)
   return <input type="number" {...p} value={draft ?? String(value)}

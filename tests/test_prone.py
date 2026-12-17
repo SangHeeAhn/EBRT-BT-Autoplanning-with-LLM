@@ -1,4 +1,4 @@
-"""3D-CRT 엎드린 자세(prone) EBRT — 방향이 뒤집힌 CT·선량 읽기와 뼈 기준 정합."""
+"""3D-CRT prone-position EBRT — reading CT / dose with flipped orientation, and bone-based registration."""
 
 import shutil
 import tempfile
@@ -36,7 +36,7 @@ class ProneCase(unittest.TestCase):
         self.assertFalse(is_prone(s.position))
 
     def test_flipped_dose_grid_reads_the_same_as_supine(self):
-        """같은 선량을 HFP 방향으로 쓴 RTDOSE가 환자좌표에서 같은 값을 줘야 한다."""
+        """An RTDOSE written in HFP orientation with the same dose must give the same values in patient coordinates."""
         a = self.session.ebrt_plan
         b = load_ebrt(scan_dicom(self.tmp / "SYNSUP" / "ebrt"))
         rng = np.random.default_rng(0)
@@ -53,12 +53,12 @@ class ProneCase(unittest.TestCase):
         self.assertGreaterEqual(self.session.background.sigma_mm, 5.0)
 
     def test_bone_rigid_recovers_pelvic_tilt(self):
-        """골반이 10도 기울고 이동한 CT를 구조물 없이 뼈만으로 맞춘다."""
+        """Register a CT whose pelvis is tilted 10 degrees and shifted, using bone only, without structures."""
         sitk = reg.sitk
         fixed = reg.read_ct(scan_dicom(self.tmp / "SYNPRN" / "bt" / "fx1", recursive=False)["CT"])
         centre = np.array(fixed.TransformContinuousIndexToPhysicalPoint(
             [(v - 1) / 2 for v in fixed.GetSize()]))
-        truth = sitk.Euler3DTransform()          # moving 격자의 점 -> fixed 영상의 점
+        truth = sitk.Euler3DTransform()          # point on the moving grid -> point in the fixed image
         truth.SetCenter([float(v) for v in centre])
         truth.SetRotation(float(np.deg2rad(10.0)), 0.0, 0.0)
         truth.SetTranslation([6.0, -9.0, 12.0])

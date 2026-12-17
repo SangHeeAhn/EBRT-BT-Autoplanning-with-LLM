@@ -1,4 +1,4 @@
-"""EQD2, 합산, 예산, 가드 — 손계산과 경계값으로 검증한다 (DICOM 불필요)."""
+"""EQD2, summation, budget, guard — verified with hand calculations and boundary values (no DICOM needed)."""
 
 import unittest
 
@@ -47,7 +47,7 @@ class TestEqd2(unittest.TestCase):
         D = np.array([0.0, 45.0, 57.5])
         out = eqd2_fractionated(D, 25, 3.0)
         self.assertEqual(out.shape, (3,))
-        self.assertAlmostEqual(out[2], 57.5 * (2.3 + 3) / 5, places=10)   # SIB: voxel별 d = D/n
+        self.assertAlmostEqual(out[2], 57.5 * (2.3 + 3) / 5, places=10)   # SIB: per-voxel d = D/n
         back = physical_per_fraction(np.array([10.0, -1.0]), 2, 3.0)
         self.assertEqual(back[1], 0.0)
 
@@ -74,7 +74,7 @@ class TestGuard(unittest.TestCase):
         self.assertAlmostEqual(self.row(r, "Rectum.D2cm3_Gy").projection.total, 75.1, places=6)
 
     def test_strict_inequality_at_limit(self):
-        # "< 75 Gy" 이므로 정확히 75.0은 통과하지 못한다
+        # It is "< 75 Gy", so exactly 75.0 does not pass
         m = {k: dict(v) for k, v in GOOD.items()}
         report = validate_plan(m, course(), self.cfg)
         row = self.row(report, "Rectum.D2cm3_Gy")
@@ -90,7 +90,7 @@ class TestGuard(unittest.TestCase):
         self.assertEqual(classify(c, 85.0)[0], "reject_limit")
         self.assertEqual(classify(c, 88.0)[0], "warn_aim")
         self.assertEqual(classify(c, 92.0)[0], "ok")
-        self.assertEqual(classify(c, 96.0)[0], "warn_aim")       # aim 상한 < 95
+        self.assertEqual(classify(c, 96.0)[0], "warn_aim")       # aim upper bound < 95
 
     def test_pass_and_missing_required(self):
         m = {"HR_CTV": {"D90_Gy": per_fx(92.0, 44.25, 4, 10.0), "D98_Gy": 6.5},
@@ -124,7 +124,7 @@ class TestGuard(unittest.TestCase):
         a = project(c, crs, GOOD, "prescription")
         b = project(c, crs, GOOD, "patient_dvh")
         self.assertAlmostEqual(b.total - a.total, 50.0 - 43.2, places=9)
-        # 표적은 환자별 값이 없으므로 처방으로 내려간다
+        # Targets have no patient-specific value, so it falls back to the prescription
         t = next(c for c in self.cfg.constraints if c.key == "HR_CTV.D90_Gy")
         self.assertEqual(project(t, crs, GOOD, "patient_dvh").ebrt_basis, "prescription")
 

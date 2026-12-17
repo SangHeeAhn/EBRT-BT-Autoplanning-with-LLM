@@ -1,7 +1,7 @@
-"""Phase 2 단위 테스트 — 목적함수와 최적화기.
+"""Phase 2 unit tests — objective function and optimizer.
 
-합성 문제만 사용하므로 환자 데이터 없이 실행된다.
-실행:  python -m unittest discover -s tests -v
+Uses only synthetic problems, so it runs without patient data.
+Run:  python -m unittest discover -s tests -v
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from brachyplan.optim.optimizer import (  # noqa: E402
 
 
 def make_problem(seed: int = 0, n_dwell: int = 6, **kw) -> OptimizationProblem:
-    """합성 최적화 문제. kernel은 양수(선량은 항상 양수)."""
+    """Synthetic optimization problem. The kernel is positive (dose is always positive)."""
     rng = np.random.default_rng(seed)
     kernels = {
         "TARGET": rng.uniform(0.002, 0.02, size=(n_dwell, 120)),
@@ -46,7 +46,7 @@ class TestObjective(unittest.TestCase):
             self.assertGreaterEqual(p.value(t), 0.0)
 
     def test_gradient_matches_numeric(self):
-        """해석적 gradient가 중심차분과 일치해야 한다."""
+        """The analytic gradient must match central differences."""
         p = make_problem(lam_smooth=0.05, lam_total=0.01, total_time_ref=200.0)
         rng = np.random.default_rng(3)
         for _ in range(5):
@@ -54,14 +54,14 @@ class TestObjective(unittest.TestCase):
             self.assertLess(check_gradient(p, t), 1e-5)
 
     def test_gradient_at_kinks(self):
-        """max(0,·)^2 는 C^1 이므로 꺾이는 지점에서도 gradient가 맞아야 한다."""
+        """max(0,·)^2 is C^1, so the gradient must be correct even at the kink."""
         p = make_problem()
-        # 목표선량을 정확히 만족시키는 t 근처
+        # near a t that exactly satisfies the target dose
         r = optimize_dwell_times(p, backend="fista", max_iter=300)
         self.assertLess(check_gradient(p, r.t), 1e-4)
 
     def test_convexity_midpoint(self):
-        """볼록성: J((a+b)/2) <= (J(a)+J(b))/2."""
+        """Convexity: J((a+b)/2) <= (J(a)+J(b))/2."""
         p = make_problem(lam_smooth=0.02)
         rng = np.random.default_rng(11)
         for _ in range(30):
@@ -72,17 +72,17 @@ class TestObjective(unittest.TestCase):
             self.assertLessEqual(lhs, rhs + 1e-9)
 
     def test_smoothness_penalty_only_within_channel(self):
-        """채널 경계를 넘는 dwell 쌍에는 smoothness 벌점이 없어야 한다."""
+        """Dwell pairs that cross a channel boundary must have no smoothness penalty."""
         p = make_problem(lam_smooth=1.0)
         pairs = p._smooth_pairs()
         for i, j in pairs:
             self.assertEqual(p.channel_of[i], p.channel_of[j])
-        # 채널이 2개, dwell 6개 -> (3-1) + (3-1) = 4 쌍
+        # 2 channels, 6 dwells -> (3-1) + (3-1) = 4 pairs
         self.assertEqual(len(pairs), 4)
 
     def test_total_time_penalty(self):
         p = make_problem(lam_total=1.0, total_time_ref=60.0)
-        t = np.full(6, 10.0)   # 합 = 60 -> 벌점 0
+        t = np.full(6, 10.0)   # sum = 60 -> penalty 0
         p_no = make_problem()
         self.assertAlmostEqual(p.value(t), p_no.value(t), places=9)
 
@@ -99,7 +99,7 @@ class TestObjective(unittest.TestCase):
 
 
 class TestSetWeights(unittest.TestCase):
-    """LLM(Phase 3) 출력 검증 — 잘못된 파라미터는 조용히 넘어가면 안 된다."""
+    """Validation of LLM (Phase 3) output — invalid parameters must not pass silently."""
 
     def test_valid_update(self):
         p = make_problem()
@@ -159,7 +159,7 @@ class TestOptimizer(unittest.TestCase):
         self.assertLess(r.kkt_residual, 1e-3)
 
     def test_global_optimum_from_any_start(self):
-        """볼록 문제이므로 초기값과 무관하게 같은 목적함수 값에 도달해야 한다."""
+        """The problem is convex, so the same objective value must be reached regardless of the initial value."""
         p = make_problem(lam_smooth=0.01)
         rng = np.random.default_rng(7)
         vals = []
@@ -170,7 +170,7 @@ class TestOptimizer(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_SCIPY, "scipy 없음")
     def test_backends_agree(self):
-        """L-BFGS-B와 FISTA가 같은 최적값에 도달해야 한다."""
+        """L-BFGS-B and FISTA must reach the same optimum."""
         p = make_problem(lam_smooth=0.01)
         a = optimize_dwell_times(p, backend="lbfgsb")
         b = optimize_dwell_times(p, backend="fista", max_iter=20000, tol=1e-11)
@@ -178,17 +178,17 @@ class TestOptimizer(unittest.TestCase):
                                delta=1e-4 * max(1.0, abs(a.objective)))
 
     def test_t_max_binding(self):
-        """t_max를 아주 작게 하면 모든 dwell이 상한에 붙어야 한다
-        (표적 커버리지가 부족한 상황)."""
+        """With a very small t_max every dwell must sit at the upper bound
+        (a situation with insufficient target coverage)."""
         p = make_problem()
         p.t_max = 0.5
         r = optimize_dwell_times(p)
         np.testing.assert_allclose(r.t, 0.5, atol=1e-6)
 
     def test_oar_only_gives_zero_time(self):
-        """표적 목표를 없애고 OAR 한계를 0으로 두면 유일한 최적해는 t=0 이다.
+        """With the target goals removed and the OAR limits set to 0, the only optimum is t=0.
 
-        (한계를 0보다 크게 두면 벌점이 0인 t가 여러 개라 해가 유일하지 않다.)
+        (With limits above 0 there are many t with zero penalty, so the solution is not unique.)
         """
         p = make_problem()
         p.set_weights({
@@ -201,9 +201,9 @@ class TestOptimizer(unittest.TestCase):
         np.testing.assert_allclose(r.t, 0.0, atol=1e-5)
 
     def test_slack_solution_is_already_optimal(self):
-        """모든 목표가 이미 충족된 t에서는 최적화가 J=0을 유지해야 한다.
+        """At a t where every goal is already met, the optimizer must keep J=0.
 
-        (해가 유일하지 않은 경우 — 최적화기가 불필요하게 t를 움직이면 안 된다.)
+        (A case with a non-unique solution — the optimizer must not move t unnecessarily.)
         """
         p = make_problem()
         p.set_weights({"structures": {"TARGET": {"weight_under": 0.0,
@@ -214,7 +214,7 @@ class TestOptimizer(unittest.TestCase):
         self.assertAlmostEqual(r.objective, 0.0, places=12)
 
     def test_smoothness_reduces_variation(self):
-        """smoothness 가중치를 올리면 채널 내 dwell time 변동이 줄어야 한다."""
+        """Raising the smoothness weight must reduce dwell time variation within a channel."""
         def variation(lam):
             p = make_problem(lam_smooth=lam)
             t = optimize_dwell_times(p).t
@@ -257,10 +257,10 @@ class TestKKT(unittest.TestCase):
         self.assertGreater(kkt_residual(p, np.full(p.n_dwell, 0.1)), 1e-6)
 
     def test_lower_bound_active_is_optimal(self):
-        """하한 t=0 에서 gradient가 양수여도 KKT 잔차는 0이어야 한다.
+        """Even if the gradient is positive at the lower bound t=0, the KKT residual must be 0.
 
-        OAR 한계를 0으로 두면 t를 늘릴수록 벌점이 늘어 gradient > 0 이지만,
-        t=0 은 하한이라 더 줄일 수 없으므로 최적이다.
+        With the OAR limit at 0, increasing t increases the penalty so gradient > 0, but
+        t=0 is the lower bound and cannot be reduced further, so it is optimal.
         """
         p = make_problem()
         p.set_weights({
@@ -284,7 +284,7 @@ class TestDefaultObjectives(unittest.TestCase):
         self.assertIsNone(by["Bladder"].dose_min)
 
     def test_hot_spot_disabled_by_default(self):
-        """근접치료에서는 표적 내 고선량이 정상이므로 dose_max를 걸지 않는다."""
+        """In brachytherapy a high dose inside the target is normal, so no dose_max is applied."""
         by = {o.name: o for o in default_objectives(5.0, ("HR_CTV",))}
         self.assertIsNone(by["HR_CTV"].dose_max)
         self.assertEqual(by["HR_CTV"].weight_over, 0.0)

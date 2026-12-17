@@ -1,8 +1,8 @@
-"""Commissioning 검증 — TPS 결과와 엔진 계산 대조.
+"""Commissioning verification — comparing TPS results with the engine calculation.
 
-Phase 1 완료 기준
-  1) RTDOSE dose point 7개 : TPS 대비 ±2 %
-  2) 구조물 부피          : 폴리곤 기준 부피 대비 ±2 %
+Phase 1 completion criteria
+  1) 7 RTDOSE dose points : within ±2 % of TPS
+  2) structure volumes    : within ±2 % of the polygon reference volume
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def check_dose_points(
     sk: float,
     tolerance_pct: float = 2.0,
 ) -> tuple[list[PointResult], bool]:
-    """RTDOSE dose point를 TG-43으로 재계산해 TPS 값과 비교."""
+    """Recompute the RTDOSE dose points with TG-43 and compare with the TPS values."""
     results: list[PointResult] = []
     for name, pos in plan.dose_points.items():
         tps = plan.dose_point_tps.get(name)
@@ -68,20 +68,20 @@ def check_structure_volumes(
     frame=None,
     min_volume_cm3: float = 5.0,
 ) -> tuple[list[tuple[str, float, float, float, bool]], bool]:
-    """래스터화 부피 vs 폴리곤(신발끈) 기준 부피.
+    """Rasterized volume vs polygon (shoelace) reference volume.
 
-    기준값의 한계 — 판정에서 제외하는 경우
+    Limits of the reference value — cases excluded from the verdict
     -------------------------------------
-    1) 작은 구조물 (< min_volume_cm3): 기준 부피는 "평면 면적 x 중앙값 슬래브
-       두께"이므로, 컨투어 장수가 적으면 양 끝단 처리에서 수 % 계통오차가 난다.
-       구조물이 작을수록 이 오차의 상대적 비중이 커진다.
-    2) 구멍(hole)이 있는 구조물: 기준값은 면적을 단순 합산하므로 과대평가된다.
-       이 경우 XOR로 처리하는 래스터화 쪽이 옳다.
+    1) Small structures (< min_volume_cm3): the reference volume is "planar area x median slab
+       thickness", so with few contour slices the handling of the two ends causes a systematic error of several %.
+       The smaller the structure, the larger the relative share of this error.
+    2) Structures with holes: the reference value simply sums the areas, so it is overestimated.
+       In this case the rasterization, which handles them with XOR, is the correct one.
 
     Returns
     -------
     (rows, passed) — rows = [(name, v_ref, v_raster, diff_pct, gated)]
-    gated=True 인 항목만 합격 판정에 반영된다.
+    Only items with gated=True count toward the pass verdict.
     """
     rows: list[tuple[str, float, float, float, bool]] = []
     for name, mask in masks.items():

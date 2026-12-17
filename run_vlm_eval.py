@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""VLM 평가자 실험 (연구 4단계) — 모델의 제약 판단을 가드와 대조한다.
+"""VLM evaluator experiment (research stage 4) — compare the model's constraint judgments with the guard.
 
-같은 계획을 text / image / both 세 입력으로 물어 일치율과 수치 오차를 낸다.
-image 모드에서 text 모드만큼 맞히지 못하면 "그림을 읽는다"고 주장할 수 없다.
+The same plan is queried with three inputs, text / image / both, to obtain the agreement rate and numeric error.
+If image mode does not do as well as text mode, one cannot claim that it "reads the picture".
 
     python run_vlm_eval.py --case data/SYN001 --fraction 2 --model medgemma-2-26b-a4b-it
 """

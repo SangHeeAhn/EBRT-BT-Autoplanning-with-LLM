@@ -7,9 +7,9 @@
     Lambda: dose-rate constant  [cGy h^-1 U^-1]
     -> D_dot [cGy/h]
 
-한 dwell의 선량은 D_dot * t (t는 시간[h]).
+The dose of one dwell is D_dot * t (t is the time [h]).
 
-참고: Rivard MJ et al., Med Phys 31(3):633-674, 2004 (TG-43U1)
+Reference: Rivard MJ et al., Med Phys 31(3):633-674, 2004 (TG-43U1)
       https://pubmed.ncbi.nlm.nih.gov/15070264/
 """
 
@@ -21,23 +21,23 @@ from .source_data import SourceData
 
 
 def geometry_function(r_cm: np.ndarray, theta_rad: np.ndarray, L_cm: float) -> np.ndarray:
-    """선형 선원 기하함수 G_L(r, theta)  [cm^-2]. (TG-43U1 Eq. 4)
+    """Line-source geometry function G_L(r, theta)  [cm^-2]. (TG-43U1 Eq. 4)
 
         theta != 0, pi :  beta / (L * r * sin(theta))
         theta == 0, pi :  1 / (r^2 - L^2/4)
 
-    beta는 선원 양 끝에서 관심점을 바라보는 각도 차이.
+    beta is the angle subtended at the point of interest by the two ends of the source.
     """
     r = np.maximum(np.asarray(r_cm, dtype=float), 1e-6)
     th = np.asarray(theta_rad, dtype=float)
     sin_t = np.sin(th)
     cos_t = np.cos(th)
 
-    # 축상(axial) 근사식. r^2 - L^2/4 <= 0 이면 선원 내부이므로 발산 방지.
+    # On-axis approximation. If r^2 - L^2/4 <= 0 the point is inside the source, so avoid divergence.
     denom = r * r - (L_cm ** 2) / 4.0
     axial = 1.0 / np.where(np.abs(denom) < 1e-9, 1e-9, denom)
 
-    # 일반식
+    # General formula
     safe_sin = np.where(np.abs(sin_t) < 1e-9, 1.0, sin_t)
     beta1 = np.arctan2(r * safe_sin, r * cos_t - L_cm / 2.0)
     beta2 = np.arctan2(r * safe_sin, r * cos_t + L_cm / 2.0)
@@ -47,7 +47,7 @@ def geometry_function(r_cm: np.ndarray, theta_rad: np.ndarray, L_cm: float) -> n
 
 
 class TG43Calculator:
-    """단일 선원 모델에 대한 TG-43 선량률 계산기."""
+    """TG-43 dose-rate calculator for a single source model."""
 
     def __init__(self, source: SourceData):
         self.src = source
@@ -61,17 +61,17 @@ class TG43Calculator:
         dwell_pos_mm: np.ndarray,
         dwell_axis: np.ndarray,
     ) -> np.ndarray:
-        """S_K = 1 U 일 때의 선량률 [cGy/h] — 한 dwell이 여러 점에 주는 값.
+        """Dose rate [cGy/h] at S_K = 1 U — the values one dwell gives to multiple points.
 
         Parameters
         ----------
-        points_mm  : (N, 3) 관심점 [mm]
-        dwell_pos_mm : (3,) dwell 위치 [mm]
-        dwell_axis : (3,) 선원 장축 단위벡터
+        points_mm  : (N, 3) points of interest [mm]
+        dwell_pos_mm : (3,) dwell position [mm]
+        dwell_axis : (3,) unit vector of the source long axis
 
         Returns
         -------
-        (N,) 선량률 [cGy/h/U]
+        (N,) dose rate [cGy/h/U]
         """
         v = (np.asarray(points_mm, dtype=float) - np.asarray(dwell_pos_mm, dtype=float)) / 10.0
         r = np.linalg.norm(v, axis=-1)
@@ -94,13 +94,13 @@ class TG43Calculator:
         dwells,
         sk: float,
     ) -> np.ndarray:
-        """모든 dwell을 합산한 총 선량 [Gy].
+        """Total dose [Gy] summed over all dwells.
 
         Parameters
         ----------
         points_mm : (N, 3) [mm]
-        dwells    : Dwell 리스트 (position [mm], time_s, axis)
-        sk        : 붕괴보정된 air-kerma strength [U]
+        dwells    : list of Dwell (position [mm], time_s, axis)
+        sk        : decay-corrected air-kerma strength [U]
         """
         pts = np.atleast_2d(np.asarray(points_mm, dtype=float))
         total = np.zeros(len(pts), dtype=float)

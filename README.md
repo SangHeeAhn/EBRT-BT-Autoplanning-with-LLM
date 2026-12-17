@@ -1,388 +1,389 @@
-# EBRT + 근접치료 누적 EQD2 기반 BT 계획 조정 (연구용)
+# BT plan adjustment based on cumulative EBRT + brachytherapy EQD2 (research use)
 
-자궁경부암에서 이미 받은 EBRT 선량과 앞선 BT fraction을 함께 고려해 다음 BT fraction의
-dwell time 조정안을 만든다. 설계는 `EBRT+Brachy 통합 VLM 모델 연구 가능성 검토.docx`를 따른다.
+For cervical cancer, this tool produces a proposed dwell time adjustment for the next BT fraction, taking into account
+both the EBRT dose already delivered and the preceding BT fractions. The design follows `EBRT+Brachy 통합 VLM 모델 연구 가능성 검토.docx`
+(a feasibility review of an integrated EBRT + brachy VLM model).
 
-- 선량·지표·판정은 결정론적 코드가 계산한다. LLM/VLM은 최적화 가중치 조정과 근거 설명만 맡는다.
-- 조정안은 EMBRACE 검증 도구(가드)를 통과해야만 의사에게 제시된다. 통과 여부는 모델이 아니라
-  오케스트레이터가 dwell time에서 지표를 다시 계산해 정한다.
-- **연구·2차 검증용이다. 임상 단독 사용 금지.** 내보낸 RTPLAN은 `UNAPPROVED`이며 TPS 재계산과
-  독립 검증을 거쳐야 한다.
+- Dose, metrics and verdicts are computed by deterministic code. The LLM/VLM only adjusts the optimization weights and explains the rationale.
+- A proposed adjustment is shown to the physician only after it passes the EMBRACE verification tool (the guard). Whether it passes
+  is decided not by the model but by the orchestrator, which recomputes the metrics from the dwell times.
+- **For research and secondary verification. Not for stand-alone clinical use.** The exported RTPLAN is `UNAPPROVED` and must go
+  through TPS recalculation and independent verification.
 
-## 빠른 시작
+## Quick start
 
 ```
 pip install -r requirements.txt
-python tools/make_synthetic_case.py --out data/SYN001 --boost     # 합성 팬텀 (환자 데이터 아님)
-python -m unittest discover -s tests -t .                         # 241개 (Geneva 케이스가 없으면 9개 건너뜀)
+python tools/make_synthetic_case.py --out data/SYN001 --boost     # synthetic phantom (not patient data)
+python -m unittest discover -s tests -t .                         # 241 tests (9 skipped if the Geneva case is absent)
 
-python run_accumulate.py --case data/SYN001 --fraction 2 --figures     # 2단계: 누적 EQD2
-python run_plan.py --case data/SYN001 --fraction 2 --arm rule          # 5단계: 규칙 기반
+python run_accumulate.py --case data/SYN001 --fraction 2 --figures     # step 2: cumulative EQD2
+python run_plan.py --case data/SYN001 --fraction 2 --arm rule          # step 5: rule-based
 python run_plan.py --case data/SYN001 --fraction 2 --arm all --model medgemma-2-26b-a4b-it
-python run_vlm_eval.py --case data/SYN001 --fraction 2 --model medgemma-2-26b-a4b-it   # 4단계
+python run_vlm_eval.py --case data/SYN001 --fraction 2 --model medgemma-2-26b-a4b-it   # step 4
 ```
 
-실제 데이터는 `data/README.md`의 폴더 구조대로 넣는다. 결과는 `output/<케이스>/`에 쌓인다.
+Put real data in the folder structure described in `data/README.md`. Results accumulate in `output/<case>/`.
 
-## 웹 화면 (`app_server.py`)
-
-```
-python app_server.py                       # 이 PC에서만 접속 (127.0.0.1:8770)
-python app_server.py --host 0.0.0.0 --token <토큰>   # 내부망의 다른 PC에서 접속
-```
-
-실행 창에 나오는 주소(토큰 포함)를 브라우저로 엽니다. 표준 라이브러리만 쓰고 외부 CDN을
-참조하지 않으므로 내부망에서 그대로 동작합니다.
-
-1. **DICOM 넣기** — 화면에서 파일·폴더를 올리거나 `incoming/` 폴더에 넣습니다. EBRT와 BT가
-   섞여 있어도 태그로 분류합니다 (`ebrtbt/ingest.py`): 같은 Frame of Reference끼리 묶고,
-   brachy RTPLAN이 있으면 BT fraction(계획 날짜순 fx1, fx2 …), 외부조사 RTPLAN·RTDOSE가
-   있으면 EBRT. 케이스 폴더 이름은 PatientID의 해시이고, 화면 표시용 ID는 `case.json`에 둡니다.
-2. **자동 처리** — 정합 → 누적 EQD2 → 초기안 검증 → dwell time 조정이 차례로 돌아갑니다.
-3. **보기** — `BT · 누적 EQD2` 탭은 BT CT 위에 예측 총 EQD2(α/β 3 또는 10), 이번 fraction
-   물리선량, 정합으로 옮긴 EBRT EQD2를 그립니다. `EBRT` 탭은 EBRT CT 위의 물리선량·EQD2입니다.
-   초기안 / 조정안 / 편집안을 바꿔 가며 볼 수 있습니다.
-4. **확정** — 조정안, 직접 고친 편집안, 초기안 유지 중 하나를 확인자 이름과 함께 확정합니다.
-   확정 직전에 가드가 다시 검사하고, 거절된 계획은 사유를 적어야만 확정됩니다. 조정안·편집안을
-   확정하면 **dwell time만 바꾼** RTPLAN이 `outgoing/`에 저장됩니다 (위치·카테터는 원본 그대로,
-   `ApprovalStatus=UNAPPROVED`). 확정 기록은 `output/<케이스>/fxN_confirmation.json`에 남습니다.
-
-알아둘 점
-
-* 화면의 선량 지도는 표시용(2 mm 격자, 16비트 양자화)입니다. 판정 수치는 검증표를 따릅니다.
-* 첫 최적화가 모든 목표를 충족하면 모델을 호출하지 않습니다 (화면에 표시됨).
-* TLS가 없습니다. 환자 정보가 평문으로 오가므로 신뢰된 내부망에서만 쓰십시오.
-* `incoming/`에 넣은 원본은 처리 후 `incoming/_processed/`로 옮겨집니다. 익명화는 하지 않습니다.
-* 한 fraction 폴더에 RTPLAN·RTSTRUCT가 여러 개면 최신 것만 쓰고 나머지는 `superseded/`로 옮깁니다.
-
-### 정합 방식
-
-기본은 **강체(rigid)** 정합입니다. 화면 위쪽 "정합"에서 변형(deformable)을 고를 수 있고, 바꾼 뒤
-케이스에서 "정합부터 다시 계산"을 눌러야 그 케이스에 반영됩니다. 변형 정합은 구조물 기반일 때
-diffeomorphic demons(`registration.deformable_method`, `bspline`으로 되돌릴 수 있음)를 씁니다.
-겹쳐 보는 EBRT CT는 항상 강체로 옮긴 영상이 기본이고, 변형으로 옮긴 영상은 체크박스로 봅니다
-(변형 정합은 윤곽만 맞추므로 그 변위로 CT를 옮기면 영상이 일그러져 보입니다).
-
-### 정합 평가와 수동 정합 (2026-12-17 추가)
-
-왼쪽 메뉴의 "정합 평가". 자동 정합이 끝난 케이스를 골라 BT CT와 EBRT CT를 세 단면에서 겹쳐 본다
-(섞기 · 바둑판 · 색 구분, 연부조직 · 뼈 창).
-
-* **자동 정합 승인**: 확인자 이름과 함께 기록만 남긴다. 계산은 바뀌지 않는다.
-* **수동 정합**: 영상을 끌거나 이동(mm)·회전(도) 값을 넣어 EBRT CT를 맞춘다. 저장하면 그 강체 변환으로 EBRT 선량을
-  다시 옮기고 누적 EQD2부터 다시 계산한다 (기존 조정안은 지워진다). 변형 정합을 골랐더라도 수동 정합이 있으면 강체만 쓴다.
-* **평가 기록 지우기**: 자동 정합으로 되돌린다.
-* 자동 계산은 평가를 기다리지 않는다. 평가하지 않은 케이스는 계획 검토 화면의 요약에 "정합 미확인"으로 표시된다.
-  판정(가드)은 DVH 합산 경로라 정합에 따라 달라지지 않는다.
-* 기록은 `output/<케이스>/registration/fx<k>_manual.json`. 콘솔 실행과 모델 비교도 같은 기록을 따른다.
-  CT 파일이 바뀌면 저장된 수동 정합은 쓰지 않는다.
-* 평가 지표 (`registration.mapping_qa`): 뼈와 공통 구조물의 DSC, 평균 표면거리(MDA), HD95, 중심 거리.
-  허용 수준은 AAPM TG-132(Brock 외, Med Phys 2017)의 DSC 약 0.8 이상, MDA 약 2–3 mm 이내를 표시 기준으로 썼다.
-  표지점 오차(TRE)는 표지점 입력이 없어 계산하지 않는다. 지표는 3 mm 작업 격자에서 계산한다.
-* 구조물 윤곽은 영상에 겹쳐 그리지 않는다 (아직 없음).
-
-### 보조 단면과 구조물 3D (2026-12-17 추가)
-
-* 계획 검토 화면의 영상 왼쪽 아래에 나머지 두 단면이 작은 창으로 보인다. 노란 선이 크게 보는 단면의 위치다.
-  작은 창을 누르면 그 점으로 단면이 옮겨 가고, 제목을 누르면 그 단면을 크게 본다.
-* "3D" 버튼: 구조물 겉면을 3D로 본다 (`frontend/src/components/app/Volume3D.tsx`, 라이브러리 없이 WebGL).
-  2 mm 선량 격자의 마스크로 만들어 계단 모양이 남는다. 위치 관계 확인용이다.
-
-### TPS 선량 검증 (TG-43)
-
-TPS(Oncentra 등)가 계산한 BT 선량을 같은 RTPLAN으로 자체 TG-43 엔진이 다시 계산해 비교합니다
-(`ebrtbt/tps_check.py`). 점 선량(dose reference), 구조물 DVH 지표(D90·D98·D2cm³), 처방의
-50~300 % 범위 선량 분포를 봅니다. 화면의 "TPS 선량 검증" 카드에 나오고, 콘솔에서는
+## Web UI (`app_server.py`)
 
 ```
-python -m ebrtbt.tps_check data/<케이스> [fraction]
+python app_server.py                       # access from this PC only (127.0.0.1:8770)
+python app_server.py --host 0.0.0.0 --token <TOKEN>   # access from other PCs on the intranet
 ```
 
-허용 차이는 `config/default.json`의 `tps_check`로 바꿉니다 (기본: 점 ±2 %, DVH ±3 %, 분포 ±5 %에 95 %).
-BT RTDOSE에 3D 선량 격자가 있어야 DVH·분포 비교를 합니다.
+Open the address shown in the console window (it includes the token) in a browser. The server uses only the standard library and
+does not reference any external CDN, so it works as is on an intranet.
 
-### LLM 모델 비교
+1. **Add DICOM** — upload files or folders in the UI, or put them in the `incoming/` folder. EBRT and BT may be
+   mixed; they are sorted by their tags (`ebrtbt/ingest.py`): objects with the same Frame of Reference are grouped, a group
+   with a brachy RTPLAN becomes a BT fraction (fx1, fx2 … in order of plan date), and a group with an external-beam RTPLAN·RTDOSE
+   becomes EBRT. The case folder name is a hash of the PatientID, and the ID used for display is kept in `case.json`.
+2. **Automatic processing** — registration → cumulative EQD2 → verification of the initial plan → dwell time adjustment run in sequence.
+3. **View** — the `BT · 누적 EQD2` (BT · cumulative EQD2) tab draws, on the BT CT, the predicted total EQD2 (α/β 3 or 10), the physical dose
+   of this fraction, and the EBRT EQD2 mapped by registration. The `EBRT` tab shows the physical dose and EQD2 on the EBRT CT.
+   You can switch between the initial plan / adjusted plan / edited plan.
+4. **Confirm** — confirm one of: the adjusted plan, a plan you edited yourself, or keeping the initial plan, together with the reviewer's name.
+   The guard checks again immediately before confirmation, and a rejected plan can be confirmed only after a reason is entered. When an adjusted
+   or edited plan is confirmed, an RTPLAN in which **only the dwell times are changed** is saved to `outgoing/` (positions and catheters are as in the original,
+   `ApprovalStatus=UNAPPROVED`). The confirmation record is kept in `output/<case>/fxN_confirmation.json`.
 
-같은 케이스·목표·가드에서 모델만 바꿔 조정 결과를 견줍니다 (`ebrtbt/model_compare.py`). 화면 왼쪽
-"모델 비교"에서 모델을 2개 이상 골라 시작하거나, 콘솔에서
+Things to know
+
+* The dose map in the UI is for display (2 mm grid, 16-bit quantization). The values used for the verdict are those in the verification table.
+* If the first optimization meets all objectives, the model is not called (this is shown in the UI).
+* There is no TLS. Patient information travels in plain text, so use it only on a trusted intranet.
+* Originals put in `incoming/` are moved to `incoming/_processed/` after processing. No anonymization is performed.
+* If one fraction folder has several RTPLANs·RTSTRUCTs, only the latest is used and the rest are moved to `superseded/`.
+
+### Registration method
+
+The default is **rigid** registration. You can choose deformable under "정합" (Registration) at the top of the screen; after changing it,
+you must press "정합부터 다시 계산" (Recalculate from registration) in the case for it to take effect for that case. When structure-based, deformable registration uses
+diffeomorphic demons (`registration.deformable_method`; can be reverted to `bspline`).
+The overlaid EBRT CT is always the rigidly mapped image by default, and the deformably mapped image is shown with a checkbox
+(deformable registration aligns only the contours, so warping the CT with that displacement makes the image look distorted).
+
+### Registration review and manual registration (added 2026-12-17)
+
+"정합 평가" (Registration review) in the left menu. Pick a case whose automatic registration has finished and view the BT CT and EBRT CT overlaid in three planes
+(blend · checkerboard · color-coded, soft-tissue · bone window).
+
+* **"자동 정합 승인" (Approve automatic registration)**: only leaves a record together with the reviewer's name. The calculation does not change.
+* **"수동 정합" (Manual registration)**: align the EBRT CT by dragging the image or entering translation (mm) and rotation (degrees) values. On saving, the EBRT dose is
+  mapped again with that rigid transform and everything from cumulative EQD2 onward is recalculated (existing adjusted plans are deleted). Even if deformable registration was chosen, only rigid is used when a manual registration exists.
+* **"평가 기록 지우기" (Clear review record)**: reverts to automatic registration.
+* Automatic calculation does not wait for the review. A case that has not been reviewed is shown as "정합 미확인" (Registration not reviewed) in the summary of the plan review screen.
+  The verdict (guard) follows the DVH summation path, so it does not depend on the registration.
+* The record is `output/<case>/registration/fx<k>_manual.json`. Console runs and model comparison follow the same record.
+  If the CT files change, the saved manual registration is not used.
+* Review metrics (`registration.mapping_qa`): DSC, mean surface distance (MDA), HD95 and centroid distance of bone and of common structures.
+  As tolerance levels, the display criteria use DSC of about 0.8 or more and MDA within about 2–3 mm from AAPM TG-132 (Brock et al., Med Phys 2017).
+  Target registration error (TRE) is not computed because there is no landmark input. The metrics are computed on a 3 mm working grid.
+* Structure contours are not drawn over the images (not yet available).
+
+### Auxiliary planes and structure 3D (added 2026-12-17)
+
+* At the bottom left of the image in the plan review screen, the other two planes are shown as small windows. The yellow line is the position of the plane shown large.
+  Clicking a small window moves the plane to that point, and clicking its title shows that plane large.
+* "3D" button: shows the structure surfaces in 3D (`frontend/src/components/app/Volume3D.tsx`, WebGL without a library).
+  They are built from masks on the 2 mm dose grid, so a staircase shape remains. It is for checking spatial relationships.
+
+### TPS dose check (TG-43)
+
+The BT dose computed by the TPS (Oncentra etc.) is recomputed from the same RTPLAN by the in-house TG-43 engine and compared
+(`ebrtbt/tps_check.py`). It looks at point doses (dose reference), structure DVH metrics (D90·D98·D2cm³), and the dose distribution
+in the range of 50–300 % of the prescription. It appears in the "TPS 선량 검증" (TPS dose check) card in the UI, and from the console:
+
+```
+python -m ebrtbt.tps_check data/<case> [fraction]
+```
+
+The tolerances are changed with `tps_check` in `config/default.json` (default: points ±2 %, DVH ±3 %, distribution 95 % within ±5 %).
+The DVH and distribution comparison is done only if the BT RTDOSE contains a 3D dose grid.
+
+### LLM model comparison
+
+Adjustment results are compared with the same cases, objectives and guard, changing only the model (`ebrtbt/model_compare.py`). Start it from
+"모델 비교" (Model comparison) on the left of the UI by choosing two or more models, or from the console:
 
 ```
 python run_model_compare.py --list
-python run_model_compare.py --models <모델A> <모델B> [--arm vlm|text] [--repeat 3]
+python run_model_compare.py --models <modelA> <modelB> [--arm vlm|text] [--repeat 3]
 ```
 
-규칙 기반(LLM 없음)이 기준선으로 함께 돌아갑니다. 순위는 가드 통과율 → 통과안의 aim 충족 평균 →
-limit 초과량 → limit 위반 수 → 시간 순입니다. 결과는 `output/model_compare/`에 저장됩니다.
+The rule-based method (no LLM) runs alongside as the baseline. The ranking order is guard pass rate → mean aim fulfilment of passing plans →
+amount of limit excess → number of limit violations → time. Results are saved in `output/model_compare/`.
 
-통과 여부만으로는 모델이 푼 것인지 알 수 없으므로 다음을 함께 기록합니다 (2026-12-16 추가).
+Pass/fail alone does not tell whether the model solved the problem, so the following are recorded as well (added 2026-12-16).
 
-* `llm_proposals` / `fallback_proposals`: 모델이 낸 제안 수와, 모델이 실패해 규칙이 대신 낸 제안 수.
-* `model_driven`: 모델 제안이 한 건 이상 반영된 통과안. 첫 최적화가 이미 목표를 충족해 모델을 부르지
-  않은 실행은 통과해도 `model_driven`이 아닙니다. `model_only`: 규칙이 대신 낸 제안이 섞이지 않은 것.
-* `llm`: 호출 통계 — 성공·시간 초과·빈 응답·오류 수, 토큰 한도에서 잘린 응답 수, 사고(reasoning) 토큰.
-* `model_info`, `llm_settings`: 모델의 양자화·구조와 호출 설정.
-* LLM 서버에 연결하지 못한 실행은 통과가 아니라 오류로 셉니다.
+* `llm_proposals` / `fallback_proposals`: the number of proposals made by the model, and the number of proposals made by the rules instead because the model failed.
+* `model_driven`: a passing plan in which at least one model proposal was applied. A run in which the first optimization already met the objectives and the model
+  was not called is not `model_driven` even if it passes. `model_only`: one with no proposals made by the rules mixed in.
+* `llm`: call statistics — numbers of successes, timeouts, empty responses and errors, number of responses truncated at the token limit, and reasoning tokens.
+* `model_info`, `llm_settings`: the model's quantization and architecture, and the call settings.
+* A run that could not connect to the LLM server is counted as an error, not as a pass.
 
-## 실제 데이터로 한 번에 실행 (`run_case.py`)
+## Running real data in one go (`run_case.py`)
 
 ```
-python run_case.py --source <DICOM이 든 폴더> --arm vlm --model medgemma-2-26b-a4b-it
-python run_case.py --case data/<케이스> --skip-plan        # EQD2 분석까지만
+python run_case.py --source <folder containing DICOM> --arm vlm --model medgemma-2-26b-a4b-it
+python run_case.py --case data/<case> --skip-plan        # up to the EQD2 analysis only
 ```
 
-뒤섞인 DICOM을 태그로 분류해 `data/<케이스>/`로 복사하고, 마지막 BT fraction에 대해
-정합 → 누적 EQD2 → dwell time 조정 → UNAPPROVED RTPLAN 저장까지 차례로 실행합니다.
-같은 케이스를 웹 화면에서 열면 저장된 정합 결과를 그대로 씁니다.
+It sorts mixed DICOM by tags and copies it to `data/<case>/`, then for the last BT fraction runs, in sequence,
+registration → cumulative EQD2 → dwell time adjustment → saving the UNAPPROVED RTPLAN.
+Opening the same case in the web UI uses the saved registration result as is.
 
-## EBRT 기법과 자세 (VMAT / 3D-CRT prone)
+## EBRT technique and patient position (VMAT / 3D-CRT prone)
 
-EBRT RTPLAN에서 기법(VMAT · IMRT · 3D-CRT)과 자세(`PatientPosition`)를 읽어 로그와 화면에
-표시합니다. 3D-CRT를 엎드린 자세(HFP, belly board)로 치료하고 BT는 누운 자세로 촬영한 경우:
+The technique (VMAT · IMRT · 3D-CRT) and the position (`PatientPosition`) are read from the EBRT RTPLAN and shown in the log and
+the UI. When 3D-CRT was delivered in the prone position (HFP, belly board) and BT was imaged in the supine position:
 
-* DICOM 환자좌표는 환자 기준이라 영상을 180도 돌리지 않습니다. 다만 CT·RTDOSE의 행·열 방향이
-  뒤집혀 저장되므로 이를 환자좌표 순서로 바로잡아 읽습니다.
-* 자세가 다르면 rigid 단계를 **뼈만으로** 맞춥니다 (`registration.rigid_metric = auto`).
-  몸통 밖의 테이블·belly board를 지우고, 뼈 영상의 상관계수를 쓰며, 골반 기울기를
-  0, ±12, ±24도에서 시작해 가장 잘 맞는 것을 고릅니다.
-* 양쪽 RTSTRUCT에 공통 구조물(방광·직장 등)이 2개 이상 있으면 그 위에 구조물 기반
-  변형정합을 얹습니다. 없으면 변형정합을 하지 않고 뼈 기준 rigid만 씁니다.
-* voxel 누적의 위치 불확실성을 ±5 mm로 넓히고 (`accumulation.uncertainty_sigma_mm_posture`),
-  rigid 후 뼈 겹침 DSC가 0.5 미만이거나 회전이 25도를 넘으면 경고합니다.
-* 판정(가드)은 자세와 무관한 DVH 합산 경로를 그대로 따릅니다. voxel 누적은 참고값입니다.
+* DICOM patient coordinates are patient-based, so the image is not rotated by 180 degrees. However, the row and column directions of the CT·RTDOSE
+  are stored flipped, so they are read after being corrected to patient-coordinate order.
+* If the positions differ, the rigid step is aligned **on bone only** (`registration.rigid_metric = auto`).
+  The couch and belly board outside the body are removed, the correlation coefficient of the bone image is used, and the pelvic tilt is
+  started from 0, ±12 and ±24 degrees and the best match is chosen.
+* If both RTSTRUCTs have two or more common structures (bladder, rectum, etc.), structure-based
+  deformable registration is added on top. Otherwise deformable registration is not performed and only the bone-based rigid is used.
+* The positional uncertainty of voxel accumulation is widened to ±5 mm (`accumulation.uncertainty_sigma_mm_posture`), and
+  a warning is given if the bone overlap DSC after rigid is below 0.5 or the rotation exceeds 25 degrees.
+* The verdict (guard) still follows the DVH summation path, which is independent of position. Voxel accumulation is a reference value.
 
-합성 케이스로 시험하려면 `python tools/make_synthetic_case.py --out data/SYNP01 --boost
+To test with a synthetic case: `python tools/make_synthetic_case.py --out data/SYNP01 --boost
 --technique 3D-CRT --prone`.
 
-## 무엇을 계산하는가
+## What is computed
 
 ```
-예측 총 EQD2 = EBRT 항 + 완료한 BT fraction EQD2 합 + 현재안 EQD2 x 남은 횟수
+predicted total EQD2 = EBRT term + sum of EQD2 of completed BT fractions + EQD2 of current plan x remaining fractions
 ```
 
-| 경로 | EBRT 항 | 쓰임 |
+| Path | EBRT term | Use |
 |---|---|---|
-| (1) 균일 가정 DVH 합산 | 처방선량 (45 Gy/25 fx 등) | **가드 판정 기준** (EMBRACE 표준) |
-| (2) 환자별 EBRT DVH 합산 | EBRT 계획의 구조물 D2cm3 (DIR 없음) | 참고. `ebrt.basis`를 `patient_dvh`로 바꾸면 판정 기준 |
-| (3) DIR voxel 누적 | 정합으로 BT CT에 옮긴 voxel별 EQD2 | 참고. 정합 오차 ±σ mm 범위와 함께 표시 |
+| (1) DVH summation with uniform assumption | Prescription dose (45 Gy/25 fx etc.) | **Basis of the guard verdict** (EMBRACE standard) |
+| (2) Patient-specific EBRT DVH summation | Structure D2cm3 of the EBRT plan (no DIR) | Reference. Becomes the verdict basis if `ebrt.basis` is changed to `patient_dvh` |
+| (3) DIR voxel accumulation | Per-voxel EQD2 mapped onto the BT CT by registration | Reference. Shown together with the range for a registration error of ±σ mm |
 
-`run_accumulate.py`가 세 방식을 나란히 출력한다. (3)이 (2)보다 나은지가 DIR을 쓸 근거다.
+`run_accumulate.py` prints the three methods side by side. Whether (3) is better than (2) is the justification for using DIR.
 
-## 계획 조정 흐름 (`run_plan.py`)
+## Plan adjustment flow (`run_plan.py`)
 
-1. 남은 여유 계산: 총 EQD2 제약에서 EBRT와 완료 fraction을 빼고 남은 횟수로 나눠
-   **이번 fraction의 물리선량 목표**로 바꾼다 (`ebrtbt/budget.py`). aim은 soft, limit은 hard.
-2. 에이전트 루프: 모델이 가중치·목표선량을 조정하고, 볼록 최적화기가 dwell time을 푼다.
-   CTV-HR D90이 aim 상한(95 Gy)을 넘으면 dwell time을 균일하게 줄여 aim 범위 가운데로 맞춘다.
-3. 가드: limit 위반이면 거절하고 사유를 모델에 돌려준다 (`agent.max_guard_retries`회까지).
-4. 끝내 통과하지 못하면 실현 가능성을 탐색한다. 모든 limit을 동시에 만족할 수 없으면
-   "표적 우선"·"OAR 우선" 두 선택지를 의사에게 넘기고, 조정안은 제시하지 않는다.
-5. 초기안·조정안·(나중에 채울) 의사 최종안을 한 JSON에 저장한다.
+1. Compute the remaining margin: subtract EBRT and the completed fractions from the total EQD2 constraint and divide by the remaining number of fractions
+   to convert it into **the physical dose objective for this fraction** (`ebrtbt/budget.py`). The aim is soft, the limit is hard.
+2. Agent loop: the model adjusts the weights and objective doses, and the convex optimizer solves for the dwell times.
+   If CTV-HR D90 exceeds the upper aim bound (95 Gy), the dwell times are scaled down uniformly to bring it to the middle of the aim range.
+3. Guard: if a limit is violated, the plan is rejected and the reason is returned to the model (up to `agent.max_guard_retries` times).
+4. If it still does not pass, feasibility is explored. If all limits cannot be satisfied simultaneously,
+   the two options "표적 우선" (target first) and "OAR 우선" (OAR first) are handed to the physician, and no adjusted plan is presented.
+5. The initial plan, the adjusted plan and the physician's final plan (to be filled in later) are saved in one JSON.
 
-비교 실험용 arm 세 가지는 목표·최적화기·안전장치가 같다.
+The three arms for the comparison experiment share the same objectives, optimizer and safety mechanisms.
 
-| arm | 조건을 정하는 주체 | 입력 |
+| arm | Who sets the conditions | Input |
 |---|---|---|
-| `rule` | 규칙 (휴리스틱) | 지표 |
-| `text` | text LLM | 지표 표 + 가드 표 + 임상 맥락 |
-| `vlm` | VLM | text와 **같은 문장** + 누적 선량 단면 그림 + DVH 그림 |
+| `rule` | Rules (heuristics) | Metrics |
+| `text` | text LLM | Metrics table + guard table + clinical context |
+| `vlm` | VLM | **The same text** as text + cumulative dose slice figure + DVH figure |
 
-근거 설명에 나온 선량 숫자는 프롬프트에 준 값과 대조해 출처 없는 숫자를 센다 (`audit`).
+Dose numbers appearing in the rationale are checked against the values given in the prompt, and numbers with no source are counted (`audit`).
 
-## 폴더 구조
+## Folder structure
 
 ```
-brachyplan/          기존 LLM_Based_Brachy_Therapy_Autoplanning의 엔진 사본 (TG-43, 최적화기, LM Studio 클라이언트)
+brachyplan/          copy of the engine of the earlier LLM_Based_Brachy_Therapy_Autoplanning (TG-43, optimizer, LM Studio client)
 ebrtbt/
-  eqd2.py            LQ 변환과 역산
-  config.py          설정 로딩, 제약표 해시
-  ebrt.py            RTDOSE 로딩·보간, phase별 EQD2, EBRT 구조물 DVH
-  mapping.py         좌표 매핑 (identity / rigid / 변위장)
-  registration.py    SimpleITK rigid + B-spline, DSC·HD95·야코비 검증
-  course.py          치료 경과 (EBRT 처방, 완료 fraction)
-  accumulate.py      DVH 지표 합산 — 결정 경로
-  voxel.py           voxel 누적 — 보조 경로, 복셀별 OAR 상한 최적화 문제
-  budget.py          남은 여유 -> fraction당 목표
-  guard.py           EMBRACE 검증 도구
-  feasibility.py     limit 동시 충족 가능성 탐색
-  case.py            케이스 폴더 읽기, 세션 구성
-  render.py          선량 단면·DVH 그림
-  tools.py           MCP/스크립트 공용 도구 함수
-  agent/plan_tools.py  계획 조회 도구 (중요 지점, 맞교환, 가중치 민감도, 미리 돌려 보기, 프로토콜 원칙)
-  agent/             planners(세 arm) · orchestrator · audit · vlm_eval
-config/default.json  제약표(EMBRACE II Table 4), 기관 기준, 정합·에이전트·LLM 설정
+  eqd2.py            LQ conversion and its inverse
+  config.py          config loading, constraint table hash
+  ebrt.py            RTDOSE loading and interpolation, per-phase EQD2, EBRT structure DVH
+  mapping.py         coordinate mapping (identity / rigid / displacement field)
+  registration.py    SimpleITK rigid + B-spline, DSC·HD95·Jacobian validation
+  course.py          treatment course (EBRT prescription, completed fractions)
+  accumulate.py      DVH metric summation — decision path
+  voxel.py           voxel accumulation — auxiliary path, per-voxel OAR upper-bound optimization problem
+  budget.py          remaining margin -> per-fraction objective
+  guard.py           EMBRACE verification tool
+  feasibility.py     exploration of whether the limits can be met simultaneously
+  case.py            reading the case folder, building the session
+  render.py          dose slice and DVH figures
+  tools.py           tool functions shared by MCP and scripts
+  agent/plan_tools.py  plan query tools (key points, trade-off, weight sensitivity, dry run, protocol principles)
+  agent/             planners (three arms) · orchestrator · audit · vlm_eval
+config/default.json  constraint table (EMBRACE II Table 4), institutional criteria, registration·agent·LLM settings
 run_accumulate.py  run_plan.py  run_vlm_eval.py  mcp_server.py
 tools/make_synthetic_case.py
-tests/               unittest 241개
+tests/               241 unittest tests
 ```
 
-## 설정
+## Configuration
 
-`config/default.json`을 복사해 바꾼 뒤 `--config`로 넘긴다 (바꿀 항목만 적은 부분 파일도 된다).
+Copy `config/default.json`, change it, and pass it with `--config` (a partial file containing only the items to change also works).
 
-- `constraints`: aim·limit 값. 가드 보고서에 제약표 버전과 해시가 기록된다.
-- `institution_checks`: dwell time 상한, 총 조사시간 변화 폭, HR-CTV V200 상한. 기본은 꺼져 있다(null).
-- `ebrt.basis`: 가드의 EBRT 기준 (`prescription` | `patient_dvh`).
-- `agent.limit_margin_gy`: 최적화 목표를 limit보다 안쪽에 두는 폭 (가드 판정에는 쓰지 않는다).
-- `registration.holdout_structures`: 정합에 쓰지 않고 검증에만 쓸 구조물.
-- `llm.base_url`, `llm.model`: 환경변수 `EBRTBT_LLM_BASE_URL`, `EBRTBT_LLM_MODEL`로도 바꿀 수 있다.
+- `constraints`: aim and limit values. The constraint table version and hash are recorded in the guard report.
+- `institution_checks`: upper bound on dwell time, range of change in total irradiation time, upper bound on HR-CTV V200. Off by default (null).
+- `ebrt.basis`: the EBRT basis of the guard (`prescription` | `patient_dvh`).
+- `agent.limit_margin_gy`: the width by which the optimization objective is placed inside the limit (not used for the guard verdict).
+- `registration.holdout_structures`: structures not used for registration and used only for validation.
+- `llm.base_url`, `llm.model`: can also be changed with the environment variables `EBRTBT_LLM_BASE_URL`, `EBRTBT_LLM_MODEL`.
 
-## 내부망 리눅스 서버로 옮기기
+## Moving to an intranet Linux server
 
-코드는 OS에 의존하지 않는다 (경로는 `pathlib`, GUI 자동화 없음). 옮길 때 할 일:
+The code does not depend on the OS (paths use `pathlib`, no GUI automation). What to do when moving:
 
-1. 인터넷이 되는 PC에서 리눅스용 휠을 받는다 (Python 버전은 서버에 맞춘다).
+1. Download the Linux wheels on a PC with internet access (match the Python version to the server).
    ```
    pip download -r requirements.txt -d wheels_linux --only-binary=:all: \
        --platform manylinux2014_x86_64 --platform manylinux_2_28_x86_64 --python-version 3.12
    ```
-2. 서버에서 `pip install --no-index --find-links=wheels_linux -r requirements.txt`
-3. `python -m unittest discover -s tests -t .` 로 확인한다. 테스트는 합성 케이스를 임시 폴더에
-   만들어 쓰므로 환자 데이터가 필요 없다.
-4. LLM 서버 주소를 지정한다. OpenAI 호환 `/v1/chat/completions`이면 된다 (LM Studio, vLLM, Ollama 등).
+2. On the server, `pip install --no-index --find-links=wheels_linux -r requirements.txt`
+3. Check with `python -m unittest discover -s tests -t .`. The tests create a synthetic case in a temporary folder
+   and use it, so no patient data is needed.
+4. Specify the LLM server address. Any OpenAI-compatible `/v1/chat/completions` will do (LM Studio, vLLM, Ollama, etc.).
    ```
-   export EBRTBT_LLM_BASE_URL=http://<서버>:8000/v1
-   export EBRTBT_LLM_MODEL=<모델 이름>
+   export EBRTBT_LLM_BASE_URL=http://<server>:8000/v1
+   export EBRTBT_LLM_MODEL=<model name>
    ```
-5. GUI 없는 서버에서도 그림이 저장된다 (matplotlib Agg 백엔드).
+5. Figures are saved even on a server without a GUI (matplotlib Agg backend).
 
-## 계획 조회 도구 (MCP 형태, `agent.tools` / `--tools`)
+## Plan query tools (MCP style, `agent.tools` / `--tools`)
 
-모델이 지표 표와 그림만 보고 가중치를 추측하던 것을, 계획의 중요 지점을 **결정론적 계산으로 조회**하며
-조정하게 했다. 기본값은 꺼짐이다 (기존 text·vlm 비교 조건을 그대로 두기 위해).
+Previously the model guessed the weights from the metrics table and figures alone; now it adjusts while **querying the key points of the plan by deterministic calculation**.
+The default is off (to leave the existing text·vlm comparison conditions unchanged).
 
-| 도구 | 답하는 질문 | 근거 |
+| Tool | Question it answers | Basis |
 |---|---|---|
-| `plan_key_points` | 어느 장기의 고선량 2 cm³, 표적의 저선량부가 어디에 있고 어느 채널·dwell이 만드는가 | 프로토콜 10.6 (질 쪽 선원 비중) |
-| `tradeoff` | D90을 1 Gy 올리면 각 장기가 얼마나 따라 오르는가, 균일 배율만으로 풀리는가 | 선량의 선형성 |
-| `weight_sensitivity` | 가중치를 하나씩 움직이면 가드 표가 어떻게 바뀌는가 | Shen et al. PMB 2019 |
-| `try_adjustment` | 이 조정안을 확정하면 가드가 무엇이라 할 것인가 (상태를 바꾸지 않는 미리 돌려 보기) | GPT-RadPlan, Wei et al. 2025 |
-| `protocol_guidance` | EMBRACE II의 계획 원칙과 우선순위 | 프로토콜 10.6절, Table 10.1·10.2 |
+| `plan_key_points` | Where the high-dose 2 cm³ of each organ and the low-dose part of the target are, and which channels·dwells produce them | Protocol 10.6 (share of the vaginal sources) |
+| `tradeoff` | How much each organ rises when D90 is raised by 1 Gy, and whether uniform scaling alone solves it | Linearity of dose |
+| `weight_sensitivity` | How the guard table changes when the weights are moved one at a time | Shen et al. PMB 2019 |
+| `try_adjustment` | What the guard would say if this adjustment were committed (a dry run that does not change the state) | GPT-RadPlan, Wei et al. 2025 |
+| `protocol_guidance` | The planning principles and priorities of EMBRACE II | Protocol section 10.6, Table 10.1·10.2 |
 
-- 미충족 항목은 우선순위 순서로 준다 (표적 limit → 장기 limit → 질 선량 aim → CTV-HR D90 aim → 장기 aim).
-  BiCycle의 wish-list(Oud 2020, Rossi 2025)와 같은 생각이다.
-- 앞의 네 가지는 매 호출에 "도구가 미리 조회한 결과"로 프롬프트에 들어간다. 모델이 도구 호출을 못 해도 본다.
-  모델은 호출 한 번에 `agent.tool_rounds`(기본 2) 왕복까지 도구를 직접 부를 수 있다.
-- 서버·모델이 도구 호출을 받지 않으면 미리 조회한 결과만 주고 진행하며, 그 사실을 주의 문구로 남긴다.
-- 연구 방향은 그대로다: 모델은 가중치·목표선량만 내고, dwell time은 최적화기가 계산하며, 통과 여부는 가드가 정한다.
-  도구가 보여 준 결과는 확정이 아니다.
-- text·vlm 두 방식에 똑같이 적용된다. 도구를 켠 결과와 끈 결과는 조건이 다르므로 따로 비교한다.
-- 같은 계산을 `mcp_server.py`가 MCP 도구(`plan_key_points`, `plan_tradeoff`, `try_weights`,
-  `weight_sensitivity`, `protocol_guidance`)로도 내놓는다.
-- 기준점(RV point, Point A)은 기본으로는 최적화 목표가 아니라 가중치가 없다 (가드에서만 검사). 가까운 장기 가중치와
-  표적 선량으로만 움직인다. `agent.point_objectives: ["RV_point"]`(또는 `run_model_compare.py --point-objectives RV_point`)로
-  OAR 기준점을 최적화 목표에 넣을 수 있다. 기본은 비어 있다 — 넣으면 규칙 기반을 포함한 모든 방식의 결과가 달라지므로
-  그전의 비교 결과와 섞지 않는다.
-- 채널별 시간 비율을 직접 조정하는 손잡이는 없다.
-- `run_plan.py --export`는 저장한 RTPLAN을 다시 읽어 dwell time(기록 단위로 반올림한 값), 그 밖의 태그, 승인 상태를
-  확인하고, 어긋나면 파일을 지운다 (웹 화면의 확정과 같은 검사).
+- Unmet items are given in priority order (target limit → organ limit → vaginal dose aim → CTV-HR D90 aim → organ aim).
+  This is the same idea as the wish-list of BiCycle (Oud 2020, Rossi 2025).
+- The first four go into the prompt at every call as "도구가 미리 조회한 결과" (results queried in advance by the tools). The model sees them even if it cannot make tool calls.
+  The model can call the tools directly for up to `agent.tool_rounds` (default 2) round trips per call.
+- If the server or model does not accept tool calls, only the pre-queried results are given and the run proceeds, and that fact is left as a caution note.
+- The research direction is unchanged: the model outputs only weights and objective doses, the dwell times are computed by the optimizer, and pass/fail is decided by the guard.
+  A result shown by a tool is not a commitment.
+- It applies identically to both the text and vlm methods. Results with the tools on and off are different conditions, so they are compared separately.
+- `mcp_server.py` also exposes the same calculations as MCP tools (`plan_key_points`, `plan_tradeoff`, `try_weights`,
+  `weight_sensitivity`, `protocol_guidance`).
+- By default the reference points (RV point, Point A) are not optimization objectives and so have no weights (they are checked only by the guard). They move only through the weights of nearby organs and
+  the target dose. With `agent.point_objectives: ["RV_point"]` (or `run_model_compare.py --point-objectives RV_point`)
+  an OAR reference point can be added to the optimization objectives. The default is empty — adding it changes the results of all methods including the rule-based one, so
+  do not mix them with earlier comparison results.
+- There is no knob for directly adjusting the per-channel time ratio.
+- `run_plan.py --export` reads the saved RTPLAN back and checks the dwell times (values rounded to the recorded unit), the other tags and the approval status,
+  and deletes the file if they do not match (the same check as confirmation in the web UI).
 
-## 2026-12-16에 바뀐 것
+## What changed on 2026-12-16
 
-- 실제 환자 데이터 5건(VMAT 2, 3D-CRT 3, 각 BT fx1)으로 정합 → 누적 EQD2 → 조정 → 웹 검토까지 돌렸다.
-  아래 "검증하지 않은 것"의 첫 항목은 이 범위에서는 더 이상 해당하지 않는다. DIR 정확도는 여전히 미검증이다.
-- `llm.max_tokens` 6000 → 12000. reasoning 모델(qwen3.8)이 사고 과정에 한도를 다 써 빈 응답을 내는 호출이 있었다.
-  qwen3.8-27b는 이제 LM Studio에서 로드·응답한다.
-- EBRT 구조물 DVH 지표를 `output/<케이스>/ebrt_metrics.json`에 저장해 재사용한다 (세션 열기 약 28 s → 2 s).
-  웹 화면에서 케이스를 고를 때 세션을 열지 않는다.
-- 가드: limit이 걸린 지표가 NaN이면 거절한다. 필수 구조물은 limit이 걸린 지표가 모두 평가돼야 한다
-  (예: HR_CTV에 D98만 있고 D90이 없으면 거절).
-- 웹: 계산 중이거나 계산이 예약된 fraction은 검증·확정하지 않는다. 내보내기 직전에 원본 RTPLAN의 dwell time이
-  계산에 쓴 값과 같은지 확인한다. 편집안은 검증한 뒤에만 확정할 수 있다.
-- 합성 케이스(SYN001)는 더 이상 쓰지 않는다. 테스트는 임시 폴더에 합성 케이스를 만들어 쓴다.
+- Registration → cumulative EQD2 → adjustment → web review was run on 5 real patient datasets (2 VMAT, 3 3D-CRT, BT fx1 each).
+  The first item of "Not verified" below no longer applies within this scope. DIR accuracy is still unverified.
+- `llm.max_tokens` 6000 → 12000. There were calls in which a reasoning model (qwen3.8) used up the whole limit on its reasoning and returned an empty response.
+  qwen3.8-27b now loads and responds in LM Studio.
+- EBRT structure DVH metrics are saved in `output/<case>/ebrt_metrics.json` and reused (opening a session about 28 s → 2 s).
+  Selecting a case in the web UI does not open a session.
+- Guard: rejects if a metric with a limit is NaN. For required structures, all metrics with a limit must be evaluated
+  (e.g. rejected if HR_CTV has only D98 and no D90).
+- Web: a fraction that is being calculated or is scheduled for calculation is not verified or confirmed. Immediately before export, it checks that the dwell times of the original RTPLAN
+  are the same as the values used in the calculation. An edited plan can be confirmed only after it has been verified.
+- The synthetic case (SYN001) is no longer used. The tests create a synthetic case in a temporary folder and use it.
 
-알려진 한계 (코드 점검에서 확인, 아직 고치지 않음)
+Known limitations (found in code review, not yet fixed)
 
-- **재계획한 BT**: fraction 폴더 하나를 1회로, 현재 RTPLAN의 NumberOfFractionsPlanned를 전체 횟수로 본다.
-  한 계획으로 여러 번 치료한 뒤 재계획하면 총 EQD2가 과소평가될 수 있다. 그런 케이스는 `case.json`의
-  `bt_planned_fractions`를 반드시 적고 결과를 따로 확인한다. 지금 데이터(케이스마다 fx1 하나)는 해당하지 않는다.
-- 정합 캐시의 지문은 파일 이름·크기만 본다. 같은 이름·크기로 CT를 바꿔 넣었으면 "정합부터 다시 계산"을 누른다.
-- `--voxel-guided`는 voxel로 옮기지 못한 완료 fraction을 예산에서 빼지 않는다 (실험 옵션, 최종 가드는 정상 동작).
-- 수신 폴더 감시는 파일 수정 시각만으로 복사 완료를 판단한다. 큰 폴더는 복사가 끝난 뒤 넣는다.
+- **Re-planned BT**: each fraction folder is treated as one fraction, and NumberOfFractionsPlanned of the current RTPLAN as the total number of fractions.
+  If treatment is delivered several times with one plan and then re-planned, the total EQD2 may be underestimated. For such cases, always fill in
+  `bt_planned_fractions` in `case.json` and check the results separately. The current data (one fx1 per case) is not affected.
+- The fingerprint of the registration cache looks only at file names and sizes. If a CT was replaced with one of the same name and size, press "정합부터 다시 계산".
+- `--voxel-guided` does not subtract from the budget the completed fractions that could not be mapped voxel-wise (experimental option; the final guard works correctly).
+- The incoming-folder watcher judges that copying is complete from the file modification time alone. Put large folders in after the copy has finished.
 
-## 검증한 것 (2026-12-15, Windows · Python 3.12 · 합성 팬텀)
+## Verified (2026-12-15, Windows · Python 3.12 · synthetic phantom)
 
-- 단위·통합 테스트 34개 통과.
-  - EQD2 손계산 일치 (45 Gy/25 fx → 43.2 Gy(α/β 3), 44.25 Gy(α/β 10)), 역산 왕복.
-  - 가드 경계값: rectum 74.9 Gy 통과(aim 경고) / 75.0·75.1 Gy 거절, 필수 구조물 누락 시 거절.
-  - 균일 EBRT 팬텀에서 voxel 누적 = DVH 합산 (0.15 Gy 이내). boost 팬텀에서는 voxel 쪽이 높다.
-  - rigid 정합이 알려진 이동량을 3 mm 이내로 복원. 변형정합 후 방광·직장 DSC > 0.85, 접힘 0%.
-  - 표적을 포기하는 제안만 하는 가짜 모델로도 위반안이 '제시' 상태가 되지 않는다.
-  - 실현 불가 설정에서 두 선택지가 만들어진다.
-- 실제 모델: LM Studio `medgemma-2-26b-a4b-it`로 vlm arm(그림 2장 전송, structured output)과
-  `run_vlm_eval.py`가 끝까지 동작. 호출당 약 90초.
+- 34 unit and integration tests pass.
+  - EQD2 agrees with hand calculation (45 Gy/25 fx → 43.2 Gy (α/β 3), 44.25 Gy (α/β 10)), inverse round trip.
+  - Guard boundary values: rectum 74.9 Gy passes (aim warning) / 75.0·75.1 Gy rejected, rejection when a required structure is missing.
+  - On the uniform EBRT phantom, voxel accumulation = DVH summation (within 0.15 Gy). On the boost phantom the voxel side is higher.
+  - Rigid registration recovers a known shift to within 3 mm. After deformable registration, bladder·rectum DSC > 0.85, folding 0%.
+  - Even with a fake model that only makes proposals that give up the target, a violating plan never reaches the 'presented' state.
+  - In an infeasible setting the two options are produced.
+- Real model: with LM Studio `medgemma-2-26b-a4b-it`, the vlm arm (2 figures sent, structured output) and
+  `run_vlm_eval.py` run to completion. About 90 seconds per call.
 
-## 검증하지 않은 것
+## Not verified
 
-- **실제 환자 데이터로는 한 번도 돌리지 않았다.** 합성 팬텀은 금속 아티팩트, 실제 장기 변형,
-  기관별 DICOM 차이(구조물 이름, 선량 격자 방향, 비균일 슬라이스 간격)를 반영하지 않는다.
-- DIR 정확도. 합성 팬텀의 DSC는 실제 EBRT CT–BT CT 사이 정확도를 말해 주지 않는다.
-  구조물이 없는 영역(표적 주변)의 변위는 근거가 약하다. holdout 구조물과 landmark로 따로 검증해야 한다.
-- 자체 TG-43 값과 Oncentra 값의 일치는 기존 프로젝트의 Geneva 케이스 1건에서만 확인됐다.
-- 리눅스 서버에서의 실행. qwen3.8-27b는 이 PC의 LM Studio에서 모델 로드가 실패해 시험하지 못했다.
-- 세 arm의 우열. 합성 케이스는 쉬워서 첫 반복에 목표를 충족하므로 비교가 되지 않는다.
-- Point A·ICRU RV point 평가 경로 (합성 케이스에 dose point가 없다).
-- `--voxel-guided`(복셀별 OAR 상한 최적화)는 gradient 검증만 했다. 실험적 옵션이다.
+- **It has never been run on real patient data.** The synthetic phantom does not reflect metal artifacts, real organ deformation,
+  or institution-specific DICOM differences (structure names, dose grid orientation, non-uniform slice spacing).
+- DIR accuracy. The DSC on the synthetic phantom says nothing about the accuracy between a real EBRT CT and BT CT.
+  The displacement in regions without structures (around the target) is weakly supported. It must be validated separately with holdout structures and landmarks.
+- Agreement between the in-house TG-43 values and the Oncentra values was confirmed only on the one Geneva case of the earlier project.
+- Running on a Linux server. qwen3.8-27b could not be tested because the model failed to load in LM Studio on this PC.
+- Which of the three arms is better. The synthetic case is easy and meets the objectives in the first iteration, so no comparison is possible.
+- The Point A·ICRU RV point evaluation path (the synthetic case has no dose points).
+- `--voxel-guided` (per-voxel OAR upper-bound optimization) has only had its gradient verified. It is an experimental option.
 
-## 가정과 한계
+## Assumptions and limitations
 
-- LQ 모델, α/β = 10(표적)/3(OAR), 불완전 회복·전체 치료기간 보정 없음.
-- 남은 fraction은 현재안이 같은 선량으로 반복된다고 가정하고, 매 fraction마다 다시 예측한다.
-- 지표가 없는 완료 fraction은 이번 값이 반복된 것으로 보고 보고서에 표시한다.
-- 실현 가능성 탐색은 엄밀한 증명이 아니라 "탐색 범위 안에서 찾지 못함"이다.
-- 선량 단면 그림은 `EBRT + 현재안 x 전체 BT 횟수`(α/β 3)를 보여 주는 공간 참고용이다. 수치는 가드 표를 따른다.
-- EBRT 선량 격자는 축방향만 읽는다 (HFS, 그리고 행·열이 뒤집힌 HFP). BT 구조물은 기울어진 평면도 지원한다 (brachyplan).
+- LQ model, α/β = 10 (target)/3 (OAR), no correction for incomplete repair or overall treatment time.
+- The remaining fractions are assumed to repeat the current plan at the same dose, and the prediction is redone at every fraction.
+- A completed fraction with no metrics is treated as a repeat of the current value and is marked in the report.
+- The feasibility exploration is not a rigorous proof but "not found within the search range".
+- The dose slice figure is a spatial reference showing `EBRT + current plan x total number of BT fractions` (α/β 3). The numbers follow the guard table.
+- EBRT dose grids are read in axial orientation only (HFS, and HFP with flipped rows and columns). BT structures also support tilted planes (brachyplan).
 
-## 코드 버전 기록 (2026-12-17 추가)
+## Code version record (added 2026-12-17)
 
-프로젝트 폴더는 git 저장소다. `.gitignore`가 코드·설정·문서만 추적하고 `data/`, `output/`, `incoming/`, `outgoing/`,
-`Reference/`는 올리지 않는다. 원격 저장소는 없다.
+The project folder is a git repository. `.gitignore` tracks only code, configuration and documents, and `data/`, `output/`, `incoming/`, `outgoing/`
+and `Reference/` are not uploaded. The remote is the public GitHub repository https://github.com/SangHeeAhn/EBRT-BT-Autoplanning-with-LLM.
 
-결과 파일에는 그 결과를 만든 코드 버전이 `code` 항목으로 들어간다 (`ebrtbt/version.py`).
+Result files contain the code version that produced them in the `code` item (`ebrtbt/version.py`).
 
-| 항목 | 뜻 |
+| Item | Meaning |
 |---|---|
-| `commit` | git 커밋 (앞 12자리). git이 없는 서버에서는 null |
-| `dirty` | 커밋하지 않은 변경이 있는 채로 실행했는가. true면 커밋만으로는 재현할 수 없다 |
-| `source_hash` | `.py` 소스와 `config/default.json`의 내용 해시. git이 없어도 나온다 |
+| `commit` | git commit (first 12 characters). null on a server without git |
+| `dirty` | Whether it was run with uncommitted changes. If true, it cannot be reproduced from the commit alone |
+| `source_hash` | Content hash of the `.py` sources and `config/default.json`. Available even without git |
 
-들어가는 파일: 모델 비교 결과(`output/model_compare/*.json`), 계획 결과(`fx<k>_plan.json`, `fx<k>_<arm>.json`),
-`fx<k>_overview.json`, `fx<k>_accumulation.json`, `fx<k>_vlm_eval.json`, 확정 기록(`fx<k>_confirmation.json`).
-웹 서버는 띄울 때의 코드 버전을 적는다. 비교 실험은 **커밋한 뒤** (`dirty: false`) 돌린다.
-2026-12-17 08:02 이전의 결과 파일에는 이 항목이 없다.
+Files that contain it: model comparison results (`output/model_compare/*.json`), plan results (`fx<k>_plan.json`, `fx<k>_<arm>.json`),
+`fx<k>_overview.json`, `fx<k>_accumulation.json`, `fx<k>_vlm_eval.json`, confirmation record (`fx<k>_confirmation.json`).
+The web server records the code version at the time it was started. Run comparison experiments **after committing** (`dirty: false`).
+Result files from before 2026-12-17 08:02 do not have this item.
 
-## brachyplan 사본에서 바꾼 것
+## What was changed in the brachyplan copy
 
-`brachyplan/agent/loop.py`의 `run_agent()`에 선택 인자 `postprocess`(최적화 해의 결정론적 후처리)를
-추가했다. 기본값 None에서는 원본과 동작이 같다. `brachyplan/agent/lm_client.py`의 `parse_json_loose()`는
-모델이 객체가 아닌 JSON(배열·문자열)을 내면 `LMStudioError`를 던지도록 바꿨다. 그 밖의 파일은 원본 그대로다.
+An optional argument `postprocess` (deterministic post-processing of the optimization solution) was added to `run_agent()` in `brachyplan/agent/loop.py`.
+With the default None, the behavior is the same as the original. `parse_json_loose()` in `brachyplan/agent/lm_client.py` was
+changed to raise `LMStudioError` when the model outputs JSON that is not an object (array·string). The other files are unchanged from the original.
 
-## 임상 판단용 요약 (검토 화면 오른쪽)
+## Summary for clinical judgment (right side of the review screen)
 
-- 판정 한 줄: 통과·경고·거절, HR-CTV D90, limit까지 여유가 가장 적은 장기.
-- 여유 막대: 지표마다 aim(가는 선)·limit(굵은 선)과 남은 Gy. 전체 dwell time을 같은 비율로
-  늘릴 때 어느 장기가 먼저 limit에 닿는지와 D90 +1 Gy당 장기 선량 증가.
-- 이번 회차에 줄 수 있는 선량: 총 EQD2 aim·limit에서 역산한 회당 물리선량과 이번 계획의 값.
-- 카테터별 시간·비율·변화·TRAK.
-- voxel 누적과 비교: 판정은 DVH 합산이고 voxel 누적은 참고값이다. 3 Gy 이상 차이는 강조한다.
-- 보고 지표: D50, D98, D0.1cm³, D2cm³의 회당 선량과 총 EQD2.
-- 계획 간격: EBRT 계획일부터 BT 계획일까지의 날수. 실제 치료 시작·종료일이 아니다.
-- 선량 목록의 "조정 전후 차이": 조정안 − 초기안(1 fx 물리선량). 붉은색은 늘어난 곳, 푸른색은 줄어든 곳.
+- One-line verdict: pass·warning·reject, HR-CTV D90, and the organ with the least margin to its limit.
+- Margin bars: for each metric, the aim (thin line), the limit (thick line) and the remaining Gy. Which organ reaches its limit first when all dwell times are
+  increased by the same ratio, and the increase in organ dose per +1 Gy of D90.
+- Dose that can be given in this fraction: the per-fraction physical dose back-calculated from the total EQD2 aim·limit, and the value of this plan.
+- Per-catheter time, ratio, change and TRAK.
+- Comparison with voxel accumulation: the verdict is by DVH summation and voxel accumulation is a reference value. Differences of 3 Gy or more are highlighted.
+- Reported metrics: per-fraction dose and total EQD2 of D50, D98, D0.1cm³ and D2cm³.
+- Plan interval: the number of days from the EBRT plan date to the BT plan date. These are not the actual treatment start and end dates.
+- "조정 전후 차이" (difference before/after adjustment) in the dose list: adjusted plan − initial plan (physical dose of 1 fx). Red is where it increased, blue is where it decreased.
 
-## Dwell time 변경의 안전 장치
+## Safety mechanisms for dwell time changes
 
-- 변경 안전 점검 (`ebrtbt/safety.py`, 기준은 설정의 `safety` 절): 총 시간 변화(주의 ±20 %, 차단 ±50 %),
-  카테터별 시간 변화, 한 위치가 3배 이상(또는 1/3 이하)으로 바뀐 곳, 가장 긴 dwell(초기안 최댓값의 2배 주의, 4배 차단),
-  새로 켜지거나 꺼진 위치, 빈 카테터, 아주 짧은 dwell. "기준 초과"이면 확정할 때 사유를 적어야 한다.
-  기준값은 임시 기본값이므로 기관 기준에 맞춰 바꾼다.
-- 확정 전 확인: 저장될 총 시간·바뀐 위치 수·최대 증감을 보여 주고, 확인 표시를 해야 확정된다.
-- 저장 파일 재확인: 내보낸 RTPLAN을 다시 읽어 (1) dwell time이 확정한 값과 같은지,
-  (2) 시간·식별자 외의 항목(위치, 선원 세기 등)이 원본과 같은지, (3) UNAPPROVED인지 본다.
-  하나라도 다르면 파일 이름에 `.REJECTED`를 붙이고 내보내지 않는다. 결과와 SHA-256은 확정 기록에 남는다.
-- 수동 입력·대조표: 카테터별로 위치(mm), 초기 시간, 최종 시간, 변화, 파일에서 다시 읽은 값을 보여 준다.
-  인쇄(확인 칸 포함)와 CSV 저장이 된다. TPS에 불러오거나 손으로 입력한 뒤 대조하는 데 쓴다.
+- Change safety check (`ebrtbt/safety.py`; the criteria are in the `safety` section of the config): change in total time (caution ±20 %, block ±50 %),
+  change in per-catheter time, positions that changed by a factor of 3 or more (or to 1/3 or less), the longest dwell (caution at 2 times the maximum of the initial plan, block at 4 times),
+  positions newly turned on or off, empty catheters, and very short dwells. If it is "기준 초과" (criteria exceeded), a reason must be entered when confirming.
+  The criteria values are provisional defaults, so change them to match institutional criteria.
+- Check before confirmation: the total time to be saved, the number of changed positions and the maximum increase/decrease are shown, and confirmation requires ticking the acknowledgement.
+- Re-check of the saved file: the exported RTPLAN is read back to see (1) whether the dwell times are the same as the confirmed values,
+  (2) whether the items other than times and identifiers (positions, source strength, etc.) are the same as the original, and (3) whether it is UNAPPROVED.
+  If any one differs, `.REJECTED` is appended to the file name and it is not exported. The result and the SHA-256 are kept in the confirmation record.
+- Manual entry / cross-check table: for each catheter it shows the position (mm), initial time, final time, change and the value read back from the file.
+  It can be printed (including check boxes) and saved as CSV. It is used for cross-checking after importing into the TPS or entering by hand.
 
-## 계획 작업표 (work sheet)
+## Plan work sheet
 
-검토 화면의 "계획 작업표" 단추. 처방, 1 fx 선량 요약(표적 Volume·D98·D90·D50, OAR Volume·D5cc·D2cc·D1cc·D0.1cc),
-EBRT를 포함한 EQD2와 EMBRACE aim·limit, Point A와 기준점 선량을 초기안·조정안·편집안으로 나란히 보여 준다.
-aim 미달은 노란 칸, limit 위반은 붉은 칸. 값은 열 때마다 같은 TG-43 계산으로 다시 구한다. 인쇄할 수 있다.
+The "계획 작업표" (Plan work sheet) button in the review screen. It shows side by side, for the initial, adjusted and edited plans: the prescription, the 1 fx dose summary (target Volume·D98·D90·D50, OAR Volume·D5cc·D2cc·D1cc·D0.1cc),
+the EQD2 including EBRT with the EMBRACE aim·limit, and the Point A and reference point doses.
+Below aim is a yellow cell, a limit violation is a red cell. The values are recomputed with the same TG-43 calculation each time it is opened. It can be printed.

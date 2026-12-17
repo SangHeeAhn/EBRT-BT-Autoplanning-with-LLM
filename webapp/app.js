@@ -1,4 +1,4 @@
-/* EBRT + BT 계획 검토 화면. 외부 라이브러리 없이 동작한다 (내부망용). */
+/* EBRT + BT plan review screen. Works without external libraries (for the intranet). */
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -36,7 +36,7 @@ async function api(path, opt = {}) {
 }
 const fxPath = (p = "") => `/api/cases/${S.sel.case}/fx/${S.sel.fx}${p}`;
 
-// ---------------------------------------------------------------- 상단 설정
+// ---------------------------------------------------------------- Top settings
 async function refreshHealth() {
   try {
     const h = await api("/api/health");
@@ -56,7 +56,7 @@ async function refreshHealth() {
 const saveSettings = () => api("/api/settings", { body: { llm_model: $("selModel").value || null, arm: $("selArm").value, auto_plan: $("chkAuto").checked } }).then(refreshHealth).catch((e) => alert(e.message));
 ["selModel", "selArm", "chkAuto"].forEach((id) => $(id).addEventListener("change", saveSettings));
 
-// ---------------------------------------------------------------- 올리기
+// ---------------------------------------------------------------- Upload
 async function entryFiles(entry) {
   if (entry.isFile) return [await new Promise((ok, no) => entry.file(ok, no))];
   const rd = entry.createReader(); let out = [];
@@ -107,7 +107,7 @@ dz.addEventListener("drop", async (e) => {
   upload(files);
 });
 
-// ---------------------------------------------------------------- 케이스 목록
+// ---------------------------------------------------------------- Case list
 const badge = (f) => {
   if (BUSY.includes(f.stage)) return `<span class="badge busy">${esc(f.stage_text)}</span>`;
   if (f.stage === "error") return `<span class="badge reject">오류</span>`;
@@ -134,7 +134,7 @@ function select(caseId, fx) {
   refreshCases(); loadDetail();
 }
 
-// ---------------------------------------------------------------- 상세
+// ---------------------------------------------------------------- Detail
 let loading = false;
 async function loadDetail() {
   if (!S.sel || loading) return;
@@ -185,7 +185,7 @@ async function loadVolumes() {
   }
 }
 
-// ---------------------------------------------------------------- 뷰어
+// ---------------------------------------------------------------- Viewer
 const LAYERS = {
   bt: [["total3", "예측 총 EQD2 (α/β=3, OAR)"], ["total10", "예측 총 EQD2 (α/β=10, 표적)"], ["bt", "이번 fraction 물리선량"], ["ebrt3", "EBRT EQD2 (α/β=3)"]],
   ebrt: [["physical", "EBRT 물리선량"], ["eqd3", "EBRT EQD2 (α/β=3)"], ["eqd10", "EBRT EQD2 (α/β=10)"]],
@@ -241,7 +241,7 @@ function sliceField() {
 }
 function jet(t) { t = Math.min(1, Math.max(0, t)); const c = (x) => Math.round(255 * Math.min(1, Math.max(0, 1.5 - Math.abs(4 * t - x)))); return [c(3), c(2), c(1)]; }
 
-/* marching squares: 값 격자 f(nx x ny)에서 level 등치선을 ctx 경로로 그린다 (복셀 중심 좌표). */
+/* marching squares: draws the level isoline of the value grid f(nx x ny) as a ctx path (voxel-center coordinates). */
 function contour(ctx, f, nx, ny, level, s) {
   ctx.beginPath();
   const P = (x, y) => [(x + 0.5) * s, (y + 0.5) * s];
@@ -273,14 +273,14 @@ function draw() {
   const ctx = cv.getContext("2d"); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
   off1.width = off2.width = nx; off1.height = off2.height = ny;
 
-  // 영상
+  // Image
   const g = off1.getContext("2d"), im = g.createImageData(nx, ny), px = im.data, img = v.arr.image;
   let [wc, ww] = v.meta.image.modality === "CT" || !v.meta.image.present ? $("selWin").value.split(",").map(Number) : v.meta.image.window;
   const lo = wc - ww / 2;
   for (let i = 0; i < n; i++) { const q = img ? Math.max(0, Math.min(255, ((img[off + i] - lo) / ww) * 255)) : 20; px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = q; px[4 * i + 3] = 255; }
   g.putImageData(im, 0, 0); ctx.globalAlpha = 1; ctx.drawImage(off1, 0, 0, W, H);
 
-  // 선량
+  // Dose
   const f = (S.field = sliceField()), sp = layerSpec();
   const vmin = parseFloat($("vmin").value) || sp.range[0], vmax = Math.max(parseFloat($("vmax").value) || sp.range[1], vmin + 1e-3);
   if ($("chkWash").checked) {
@@ -288,7 +288,7 @@ function draw() {
     for (let i = 0; i < n; i++) if (f[i] >= vmin) { const c = jet((f[i] - vmin) / (vmax - vmin)); q[4 * i] = c[0]; q[4 * i + 1] = c[1]; q[4 * i + 2] = c[2]; q[4 * i + 3] = 255; }
     g2.putImageData(w, 0, 0); ctx.globalAlpha = parseFloat($("opacity").value); ctx.drawImage(off2, 0, 0, W, H); ctx.globalAlpha = 1;
   }
-  // 구조물
+  // Structures
   const mk = v.arr.masks, bin = new Float32Array(n);
   ctx.lineWidth = 1.6;
   for (const st of v.meta.structures) {
@@ -296,7 +296,7 @@ function draw() {
     let any = false; for (let i = 0; i < n; i++) { bin[i] = (mk[off + i] >> st.bit) & 1; if (bin[i]) any = true; }
     if (!any) continue; ctx.strokeStyle = st.color; contour(ctx, bin, nx, ny, 0.5, s);
   }
-  // 등선량선
+  // Isodose lines
   if ($("chkIso").checked) { ctx.lineWidth = 1.2; ctx.setLineDash([5, 3]); sp.levels.forEach((l, i) => { ctx.strokeStyle = ISO_COLORS[i % 6]; contour(ctx, f, nx, ny, l, s); }); ctx.setLineDash([]); }
   // dwell
   if (S.view === "bt" && $("chkDwell").checked && S.detail?.initial) {
@@ -328,7 +328,7 @@ $("selPlan").onchange = (e) => { S.plan = e.target.value; draw(); };
 document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => { S.view = t.dataset.view; setupView(); }));
 window.addEventListener("resize", draw);
 
-// ---------------------------------------------------------------- 오른쪽 패널
+// ---------------------------------------------------------------- Right panel
 const VERDICT = { pass: "통과", pass_with_warnings: "통과 (경고 있음)", reject: "거절" };
 const vb = (g) => (g ? `<span class="badge ${g.verdict}">${VERDICT[g.verdict] || g.verdict}</span>` : `<span class="badge">–</span>`);
 const mlabel = (r) => `${r.structure} ${r.metric.replace("_Gy", "").replace("D2cm3", "D2cm³")}`;
@@ -414,7 +414,7 @@ function renderDetail() {
   h += `<section><details id="logBox"><summary>처리 기록</summary><pre class="log">${esc((st.log || []).join("\n"))}</pre></details></section>`;
   $("detail").innerHTML = h;
 
-  // 상태 복원 + 이벤트
+  // Restore state + events
   if (keep.reviewer) $("fReviewer") && ($("fReviewer").value = keep.reviewer);
   if (keep.comment) $("fComment") && ($("fComment").value = keep.comment);
   if (keep.reason && $("fReason")) { $("fReason").value = keep.reason; $("fReason").hidden = false; }
@@ -462,6 +462,6 @@ async function doConfirm() {
   } catch (e) { msg.textContent = "확정 실패: " + e.message; }
 }
 
-// ---------------------------------------------------------------- 시작
+// ---------------------------------------------------------------- Start
 refreshHealth(); refreshCases(); setupView();
 setInterval(refreshCases, 2500); setInterval(refreshHealth, 10000);

@@ -1,7 +1,7 @@
-"""시나리오 차이 설명문 — LLM이 쓰고, 실패하면 템플릿 문장으로 폴백.
+"""Scenario difference explanation — written by the LLM, falling back to template sentences on failure.
 
-설명문은 **플래너가 읽는 참고 텍스트**일 뿐 어떤 계산에도 쓰이지 않는다.
-숫자는 전부 코드가 계산한 값이고, LLM은 그것을 문장으로 옮길 뿐이다.
+The explanation is only **reference text for the planner to read** and is not used in any calculation.
+All numbers are values computed by the code; the LLM merely puts them into sentences.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ def _row(s: dict, target: str) -> str:
 
 
 def template_explanation(scenarios: list[dict], target: str) -> str:
-    """LLM 없이 쓰는 고정 문장."""
+    """Fixed sentences used without an LLM."""
     txt = {
         "S1": "표적 커버리지를 임상 plan과 같게 두고 OAR만 낮춘 계획입니다.",
         "S2": "표적 D90을 프로토콜 필수 하한에 맞춰 OAR 선량을 가장 많이 줄인 계획입니다.",
@@ -52,7 +52,7 @@ def template_explanation(scenarios: list[dict], target: str) -> str:
 
 def explain_scenarios(client, scenarios: list[dict], target: str,
                       goals_text: str = "") -> tuple[str, str]:
-    """(설명문, 출처) — 출처는 'llm' 또는 'template'."""
+    """(explanation, source) — source is 'llm' or 'template'."""
     if client is None:
         return template_explanation(scenarios, target), "template"
     user = "시나리오별 지표\n" + "\n".join(_row(s, target) for s in scenarios)

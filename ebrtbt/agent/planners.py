@@ -1,14 +1,14 @@
-"""세 가지 에이전트(arm) — 최적화 조건을 정하는 부분만 다르다.
+"""Three agents (arms) — they differ only in the part that sets the optimization conditions.
 
-  rule : 규칙 기반 (brachyplan Planner의 휴리스틱)
-  text : text LLM — 숫자 표만 본다
-  vlm  : VLM — 같은 표 + 누적 선량 단면 그림 + DVH 그림
+  rule : rule-based (heuristics of the brachyplan Planner)
+  text : text LLM — sees only the numeric tables
+  vlm  : VLM — the same tables + cumulative dose slice images + DVH image
 
-세 arm 모두 같은 목표, 같은 볼록 최적화기, 같은 안전장치(범위 clip, trust region,
-표적 dose_max 차단)를 쓴다. text와 vlm은 프롬프트 문장도 같고 그림 유무만 다르다.
-그래야 "이미지 입력의 가치"를 비교 실험으로 분리할 수 있다.
+All three arms use the same goals, the same convex optimizer and the same safeguards (range clip, trust region,
+blocking dose_max on targets). text and vlm also share the same prompt wording and differ only in whether images are included.
+That is what lets a comparison experiment isolate "the value of image input".
 
-모델은 dwell time도, 선량 숫자도 만들지 않는다. 가중치·목표선량만 조정한다.
+The model produces neither dwell times nor dose numbers. It only adjusts weights and goal doses.
 """
 
 from __future__ import annotations
@@ -78,32 +78,32 @@ TOOL_NOTE = """
 
 
 class ComboPlanner(Planner):
-    """text / vlm 공용 플래너. images=True면 그림을 함께 보낸다."""
+    """Planner shared by text / vlm. With images=True the images are sent along."""
 
     def __init__(self, client: LMStudioClient | None, structures: list[str],
                  images: bool = False, context_provider=None, image_provider=None,
                  toolbox=None, tool_rounds: int = 2, **kw):
         super().__init__(client, structures, **kw)
-        self.toolbox = toolbox                       # PlanToolbox | None — 계획 조회 도구
-        self.tool_rounds = int(tool_rounds)          # 호출 한 번에 허용하는 도구 왕복 수
-        self.tools_unsupported = False               # 서버·모델이 도구 호출을 받지 않았는가
+        self.toolbox = toolbox                       # PlanToolbox | None — plan query tools
+        self.tool_rounds = int(tool_rounds)          # number of tool round trips allowed per call
+        self.tools_unsupported = False               # did the server/model refuse tool calls?
         self.n_tool_calls = 0
         self.images = images
-        self.context_provider = context_provider     # () -> str  (가드 표, 임상 맥락)
+        self.context_provider = context_provider     # () -> str  (guard table, clinical context)
         self.image_provider = image_provider         # () -> list[png bytes]
-        self.feedback = ""                           # 가드 거절 사유 (재시도 때 채워진다)
+        self.feedback = ""                           # guard rejection reason (filled in on retry)
         self.n_images_sent = 0
         self.last_prompt = ""
-        self.known: list[float] = []                 # 지금까지 프롬프트에 준 모든 숫자
+        self.known: list[float] = []                 # every number given in the prompts so far
 
     def propose(self, max_change_factor: float = 0.0, max_adjustments: int = 0, **kw):
-        if self.toolbox is not None:                 # 미리 돌려 보기가 확정 때와 같은 안전장치를 쓰게 한다
+        if self.toolbox is not None:                 # make dry runs use the same safeguards as the confirmed run
             self.toolbox.max_change_factor = max_change_factor
             self.toolbox.max_adjustments = max_adjustments
         return super().propose(max_change_factor=max_change_factor, max_adjustments=max_adjustments, **kw)
 
     def _chat_with_tools(self, messages: list, with_schema: bool):
-        """도구 왕복을 돌린 뒤 최종 답을 받는다. 도구가 안 되면 도구 없이 한 번 묻는다."""
+        """Run the tool round trips, then get the final answer. If tools do not work, ask once without tools."""
         final = dict(json_schema=self.schema if with_schema else None,
                      schema_name="plan_adjustment", seed=self.seed)
         if self.tools_unsupported or self.tool_rounds <= 0:
@@ -120,7 +120,7 @@ class ComboPlanner(Planner):
                 return self.client.chat(messages, **final)
             calls = getattr(res, "tool_calls", None) or []
             if not calls:
-                return res                               # 도구 없이 바로 답했다
+                return res                               # answered directly without tools
             messages.append({"role": "assistant", "content": res.content or "", "tool_calls": calls})
             for c in calls:
                 f = c.get("function") or {}
@@ -141,7 +141,7 @@ class ComboPlanner(Planner):
             text += ("\n\n## 검증 도구가 직전 조정안을 거절했습니다\n" + self.feedback +
                      "\n위 limit 위반을 먼저 해소하십시오.")
         if not with_schema or self.toolbox is not None:
-            text += self._schema_instruction()       # 도구 왕복 중에는 스키마를 걸 수 없어 글로도 지시한다
+            text += self._schema_instruction()       # a schema cannot be enforced during tool round trips, so instruct in text as well
         self.last_prompt = text
         self.known += known_values(text)
 
@@ -166,10 +166,10 @@ class ComboPlanner(Planner):
 
 
 class TrackedClient(LMStudioClient):
-    """호출 결과를 세는 클라이언트 — 모델 비교에서 "모델이 실제로 답했는가"를 보기 위한 계측.
+    """Client that counts call outcomes — instrumentation to see "did the model actually answer" in model comparison.
 
-    계획 결과만 보면 모델이 실패해 규칙으로 대신 풀린 경우와 모델이 푼 경우가 구별되지 않는다.
-    실패 종류(시간 초과, 빈 응답, 그 밖), 토큰 한도에서 잘린 응답, 사고(reasoning) 토큰을 따로 센다.
+    From the plan result alone, a case solved by the rules because the model failed cannot be told apart from one the model solved.
+    Failure types (timeout, empty response, other), responses truncated at the token limit, and reasoning tokens are counted separately.
     """
 
     def __init__(self, *a, **kw):
@@ -190,7 +190,7 @@ class TrackedClient(LMStudioClient):
             if kind == "empty" and "finish_reason = length" in str(e):
                 st["truncated"] += 1
             if len(st["errors"]) < 5:
-                # HTTP 오류는 둘째 줄이 서버가 준 사유다 (예: 400의 원인). 함께 남긴다
+                # For HTTP errors the second line is the reason given by the server (e.g. the cause of a 400). Keep it too
                 st["errors"].append(f"{type(e).__name__}: " + " | ".join(x.strip() for x in str(e).splitlines() if x.strip())[:400])
             raise
         st["ok"] += 1

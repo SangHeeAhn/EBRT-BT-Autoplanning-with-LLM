@@ -1,4 +1,4 @@
-// 임상 판단용 요약: 판정 한 줄, 여유 막대, 회당 허용 선량, 채널별 변화, voxel 참고값, 보고 지표
+// Summary for clinical judgment: one-line verdict, margin bars, allowed dose per fraction, per-channel changes, voxel reference values, reporting metrics
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
@@ -13,32 +13,32 @@ const eqd2 = (d: number, ab: number) => (d * (d + ab)) / (2 + ab)
 const TEXT: Record<string, string> = { ok: "text-foreground", warn_aim: "text-amber-600 dark:text-amber-400", reject_limit: "text-red-600 dark:text-red-400" }
 
 const evaluated = (g: any): any[] => (g?.rows || []).filter((r: any) => r.total_eqd2 != null)
-/** limit까지 남은 여유 [Gy]. 양수 = 지킴. 상한(OAR)은 limit − 값, 하한(표적)은 값 − limit */
+/** Margin left to the limit [Gy]. Positive = met. Upper bound (OAR): limit − value; lower bound (target): value − limit */
 const margin = (r: any, bound: number | null) => (bound == null ? null : r.kind === "min" ? r.total_eqd2 - bound : bound - r.total_eqd2)
 
 /**
- * 모든 dwell time을 같은 비율 s로 늘렸을 때의 예측 총 EQD2.
- * 이번 계획의 물리선량만 s배가 되고 EBRT와 완료 fraction은 그대로다.
+ * Predicted total EQD2 when all dwell times are scaled by the same factor s.
+ * Only this plan's physical dose is multiplied by s; EBRT and the completed fractions stay the same.
  */
 const scaled = (r: any, s: number) => r.ebrt_eqd2 + r.delivered_eqd2 + r.n_remaining * eqd2(s * r.current_fraction_physical_gy, r.kind === "min" || /CTV|GTV/.test(r.structure) ? 10 : 3)
-/** 총 EQD2가 bound가 되는 배율 s (이분법) */
+/** Scale factor s at which the total EQD2 equals bound (bisection) */
 function scaleFor(r: any, bound: number) {
   let lo = 0, hi = 5
   for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; if (scaled(r, m) < bound) lo = m; else hi = m }
   return (lo + hi) / 2
 }
 
-// ---------------------------------------------------------------- 1) 판정 요약: 권고 한마디 + 주의 항목
+// ---------------------------------------------------------------- 1) Verdict summary: one-line recommendation + caution items
 const SAFETY_SHORT: Record<string, (n: number) => string> = {
   valid: () => "dwell time 값 이상", total_time: () => "총 시간 변화 큼", channel_time: () => "카테터별 시간 변화 큼", empty_channel: () => "빈 카테터 발생",
   dwell_change: (n) => `급변 위치 ${n}개`, dwell_max: () => "최장 dwell 크게 증가", activated: (n) => `켜지거나 꺼진 위치 ${n}개`, short_dwell: (n) => `짧은 dwell ${n}개`,
 }
-/** OAR D2cm³가 limit에 이 값보다 가까우면 "limit 근접"으로 알린다 [Gy] */
+/** If an OAR D2cm³ is closer to its limit than this value, it is reported as "near limit" [Gy] */
 const NEAR_LIMIT_GY = 5
 type Flag = { bad?: boolean; text: string }
 /**
- * 수치는 아래 표와 그래프에 있으므로 여기서는 권고와 주의 항목만 짧게 보여 준다.
- * plan: 선량 판정 밖의 주의점 (시간 변경 안전 점검, TPS 선량 검증, 정합, 치료기간, 조정 실패).
+ * The numbers are in the table and graph below, so only the recommendation and caution items are shown briefly here.
+ * plan: cautions outside the dose verdict (time-change safety check, TPS dose verification, registration, overall treatment time, adjustment failure).
  */
 export function Headline({ guard, which, plan }: { guard: any; which: string; plan?: { safety?: any; tps?: any; flagged?: string[]; regUnreviewed?: boolean; days?: number | null; ottMax?: number | null; infeasible?: boolean } }) {
   const rows = evaluated(guard)
@@ -81,14 +81,14 @@ export function Headline({ guard, which, plan }: { guard: any; which: string; pl
   </section>
 }
 
-// ---------------------------------------------------------------- 2) 구역 그래프 + 표적·OAR 맞바꿈
+// ---------------------------------------------------------------- 2) Zone graph + target / OAR trade-off
 const DOT: Record<string, string> = { ok: "bg-emerald-500", warn_aim: "bg-amber-500", reject_limit: "bg-red-500" }
 const ZONE = { good: "bg-emerald-500/30", warn: "bg-amber-500/30", bad: "bg-red-500/35" }
 type Zone = [number, number, keyof typeof ZONE]
-/** 표적은 limit 25 % · aim 50 % · aim 상한 80 %, 장기는 aim 55 % · limit 80 % 위치에 경계를 고정한다 (줄마다 구역이 같은 자리에 온다) */
+/** Boundaries are fixed at limit 25 % · aim 50 % · aim upper bound 80 % for targets and aim 55 % · limit 80 % for organs (the zones land in the same place on every row) */
 const T_POS = { limit: 25, aim: 50, upper: 80 }, O_POS = { aim: 55, limit: 80 }
 
-/** 한 지표의 눈금(값 → %)과 색 구역. 경계 위치를 고정하므로 구간마다 Gy 간격이 다르다. */
+/** Scale (value → %) and color zones of one metric. The boundary positions are fixed, so the Gy spacing differs per segment. */
 function layout(r: any): { pts: [number, number][]; zones: Zone[] } {
   const aim: number | null = r.aim ?? null, lim: number | null = r.limit ?? null, up: number | null = r.aim_upper ?? null
   if (r.kind === "min") {
@@ -109,7 +109,7 @@ function place(pts: [number, number][], v: number) {
   for (let i = 1; i < pts.length; i++) if (v >= pts[i - 1][0] && v <= pts[i][0]) { x = pts[i - 1][1] + ((v - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0])) * (pts[i][1] - pts[i - 1][1]); break }
   return `${Math.max(1.5, Math.min(98.5, x))}%`
 }
-/** 값 옆에 붙이는 한마디: 어느 경계까지 몇 Gy인가 */
+/** Short note next to the value: how many Gy to which boundary */
 function remark(r: any) {
   const v = r.total_eqd2, g = (x: number) => fmt(Math.abs(x))
   if (r.kind === "min") {
@@ -154,7 +154,7 @@ export function MarginBars({ guard, base, which }: { guard: any; base?: any; whi
   const baseMap = base && base !== guard ? new Map<string, any>(evaluated(base).map((r) => [`${r.structure}.${r.metric}`, r])) : undefined
   const d90 = rows.find((r) => r.structure === "HR_CTV" && r.metric === "D90_Gy")
   const oars = rows.filter((r) => r.kind !== "min" && r.limit != null && r.metric === "D2cm3_Gy" && r.current_fraction_physical_gy > 0)
-  // 전체 시간을 같은 비율로 늘릴 때: 어느 장기가 먼저 limit에 닿고, 그때 D90은 얼마인가
+  // When the total time is scaled by the same factor: which organ reaches its limit first, and what D90 is at that point
   const reach = d90 ? oars.map((r) => { const s = scaleFor(r, r.limit); return { r, s, d90: scaled(d90, s) } }).sort((a, b) => a.s - b.s) : []
   const slope = (r: any) => (scaled(r, 1.01) - scaled(r, 1)) / (scaled(d90, 1.01) - scaled(d90, 1))
   const first = reach[0], pct = first ? fmt(Math.abs(100 * (first.s - 1)), 0) : ""
@@ -181,7 +181,7 @@ export function MarginBars({ guard, base, which }: { guard: any; base?: any; whi
   </div>
 }
 
-// ---------------------------------------------------------------- 3) 회당 허용 선량
+// ---------------------------------------------------------------- 3) Allowed dose per fraction
 export function FractionBudget({ budget, guard }: { budget: any[]; guard: any }) {
   if (!budget?.length) return null
   const cur = new Map<string, any>(evaluated(guard).map((r) => [`${r.structure}.${r.metric}`, r]))
@@ -201,7 +201,7 @@ export function FractionBudget({ budget, guard }: { budget: any[]; guard: any })
   </div>
 }
 
-// ---------------------------------------------------------------- 5) 채널별 변화
+// ---------------------------------------------------------------- 5) Per-channel changes
 export function ChannelTable({ channelOf, t0, t1, sk, labels, protocol }: { channelOf: number[]; t0: number[]; t1?: number[] | null; sk: number; labels?: any[]; protocol?: any }) {
   const sum = (t: number[]) => { const by = new Map<number, number>(); t.forEach((v, i) => by.set(channelOf[i], (by.get(channelOf[i]) || 0) + v)); return by }
   const a = sum(t0), b = t1 ? sum(t1) : null, ta = t0.reduce((x, y) => x + y, 0) || 1, tb = t1 ? t1.reduce((x, y) => x + y, 0) || 1 : 0
@@ -222,7 +222,7 @@ export function ChannelTable({ channelOf, t0, t1, sk, labels, protocol }: { chan
   </div>
 }
 
-// ---------------------------------------------------------------- 6) voxel 누적 참고값
+// ---------------------------------------------------------------- 6) Voxel accumulation reference values
 export function VoxelReference({ guard }: { guard: any }) {
   const v = guard?.reference?.voxel, m = v?.metrics_eqd2
   if (!m) return null
@@ -238,7 +238,7 @@ export function VoxelReference({ guard }: { guard: any }) {
   </div>
 }
 
-// ---------------------------------------------------------------- 7) 보고 지표 (D0.1cm³, D50 등) + 치료 기간
+// ---------------------------------------------------------------- 7) Reporting metrics (D0.1cm³, D50, etc.) + treatment duration
 const REPORT: [string, string, number][] = [
   ["HR_CTV", "D50_Gy", 10], ["HR_CTV", "D90_Gy", 10], ["HR_CTV", "D98_Gy", 10], ["GTV", "D98_Gy", 10], ["IR_CTV", "D98_Gy", 10],
   ["Bladder", "D01cm3_Gy", 3], ["Bladder", "D2cm3_Gy", 3], ["Rectum", "D01cm3_Gy", 3], ["Rectum", "D2cm3_Gy", 3],
@@ -264,7 +264,7 @@ export function Reporting({ o, initial, proposed, nRemaining }: { o: any; initia
   </div>
 }
 
-/** EBRT 계획일부터 BT 계획일까지의 날수. 실제 치료 시작·종료일이 아니라 RTPLAN에 적힌 계획 날짜다. */
+/** Number of days from the EBRT plan date to the BT plan date. These are the plan dates written in the RTPLAN, not the actual treatment start / end dates. */
 export function planDays(pi: any): number | null {
   const a = pi?.ebrt?.map((e: any) => e.date).filter(Boolean).sort()[0], b = pi?.bt?.date
   if (!a || !b) return null

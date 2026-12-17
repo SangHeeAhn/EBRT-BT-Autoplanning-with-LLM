@@ -1,10 +1,10 @@
-"""설정 파일 로딩 — 제약표, 기관 기준, LLM endpoint.
+"""Config file loading — constraint table, institutional criteria, LLM endpoint.
 
-기본값은 `config/default.json`. 기관 프로토콜에 맞게 바꾼 파일을
-`--config` 또는 환경변수 `EBRTBT_CONFIG`로 넘긴다. 서버로 옮길 때는
-`EBRTBT_LLM_BASE_URL`, `EBRTBT_LLM_MODEL`만 바꾸면 된다.
+The default is `config/default.json`. Pass a file adapted to the institutional protocol
+via `--config` or the environment variable `EBRTBT_CONFIG`. When moving to a server,
+only `EBRTBT_LLM_BASE_URL` and `EBRTBT_LLM_MODEL` need to change.
 
-가드가 어떤 값으로 검사했는지 남기기 위해 제약표의 해시를 함께 제공한다.
+A hash of the constraint table is provided as well, to record which values the guard checked against.
 """
 
 from __future__ import annotations
@@ -24,11 +24,11 @@ class Constraint:
     structure: str
     metric: str                 # "D90_Gy" | "D98_Gy" | "D2cm3_Gy" | "point_Gy"
     kind: str                   # "min" | "max"
-    aim: float | None           # planning aim (경고)
-    limit: float | None         # limit (거절)
+    aim: float | None           # planning aim (warning)
+    limit: float | None         # limit (rejection)
     alpha_beta: float
     type: str = "oar"           # "target" | "oar"
-    aim_upper: float | None = None   # CTV-HR D90 < 95 Gy 같은 상한 aim (경고만)
+    aim_upper: float | None = None   # upper-bound aim such as CTV-HR D90 < 95 Gy (warning only)
     note: str = ""
 
     @property
@@ -52,7 +52,7 @@ class Config:
 
     @property
     def constraint_hash(self) -> str:
-        """제약표 + 필수 구조물 + α/β의 해시 (검사 기록용)."""
+        """Hash of the constraint table + required structures + α/β (for the check record)."""
         payload = {k: self.raw.get(k) for k in
                    ("constraints", "required_structures", "alpha_beta", "institution_checks")}
         blob = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -69,7 +69,7 @@ class Config:
         return tuple(self.raw.get("required_structures") or ())
 
     def alpha_beta_of(self, structure: str) -> float:
-        """구조물의 α/β. 제약표에 없으면 표적 이름 규칙으로 판단한다."""
+        """α/β of a structure. If it is not in the constraint table, decided by the target naming rule."""
         for c in self.constraints:
             if c.structure == structure:
                 return c.alpha_beta
@@ -88,7 +88,7 @@ def _deep_update(base: dict, upd: dict) -> dict:
 
 
 def load_config(path: str | os.PathLike | None = None, overrides: dict | None = None) -> Config:
-    """기본 설정 위에 사용자 설정을 덮어쓴다 (부분 파일 허용)."""
+    """Overlay the user config on the default config (partial files allowed)."""
     with open(DEFAULT_PATH, encoding="utf-8") as fh:
         raw = json.load(fh)
     path = path or os.environ.get("EBRTBT_CONFIG")
@@ -126,7 +126,7 @@ def load_config(path: str | os.PathLike | None = None, overrides: dict | None = 
 
 
 def apply_roi_aliases(cfg: Config) -> None:
-    """설정의 ROI 별칭을 brachyplan의 이름 정규화 표에 더한다."""
+    """Add the ROI aliases from the config to brachyplan's name normalization table."""
     from brachyplan.io import struct_to_mask
     for k, v in (cfg.raw.get("roi_aliases") or {}).items():
         struct_to_mask.ROI_ALIASES[str(k).lower()] = str(v)

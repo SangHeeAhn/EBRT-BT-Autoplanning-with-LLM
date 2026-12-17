@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""LLM 모델 비교 — 모델 2개 이상으로 같은 케이스를 조정해 어느 쪽이 더 좋은 계획을 내는지 본다.
+"""LLM model comparison — adjust the same cases with 2 or more models and see which produces the better plan.
 
-    python run_model_compare.py --list                                  # LM Studio에 올라온 모델 보기
+    python run_model_compare.py --list                                  # show the models loaded in LM Studio
     python run_model_compare.py --models qwen/qwen3.8-27b medgemma-2-26b-a4b-it
     python run_model_compare.py --models A B C --cases data/SYN001 --arm text --repeat 3
 
---cases를 생략하면 data/ 아래 모든 케이스의 마지막 fraction을 쓴다.
-결과는 output/model_compare/ 에 저장되고, 웹 화면의 "모델 비교"에서도 볼 수 있다.
-모델은 로컬 LM Studio(localhost)로만 호출한다. 환자 데이터는 밖으로 나가지 않는다.
+If --cases is omitted, the last fraction of every case under data/ is used.
+Results are saved to output/model_compare/ and can also be viewed under "Model comparison" in the web UI.
+Models are called only through the local LM Studio (localhost). Patient data never leaves the machine.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def main() -> int:
     load_ctx = dict(x.rsplit("=", 1) for x in a.load_context)
 
     def preload(model):
-        """기본 설정으로는 올라오지 않는 모델을 지정한 컨텍스트 길이로 올린다. 이미 그렇게 올라와 있으면 그대로 둔다."""
+        """Load a model that does not load with default settings using the specified context length. If it is already loaded that way, leave it as is."""
         import subprocess
         ps = subprocess.run(["lms", "ps"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         if any(model in ln and f" {load_ctx[model]} " in ln for ln in ps.splitlines()):
@@ -129,7 +129,7 @@ def main() -> int:
                         arms=["vlm", "text"] if a.arm == "both" else [a.arm], case_numbers=numbers,
                         checkpoint=lambda rows: part.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8"),
                         baseline=not a.no_baseline, log=lambda s: print(s, flush=True))
-    # 모델 사양 (크기·양자화). 모델 크기에 따른 차이를 볼 때 쓴다. LM Studio 전용 주소라 없으면 건너뛴다.
+    # Model specs (size, quantization). Used to see differences by model size. It is an LM Studio-only endpoint, so skip if absent.
     try:
         import urllib.request
         base = cfg.get("llm", "base_url").rstrip("/").removesuffix("/v1")

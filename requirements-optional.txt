@@ -1,2 +1,2 @@
-# MCP 서버(mcp_server.py)를 쓸 때만 필요하다.
+# Needed only when using the MCP server (mcp_server.py).
 mcp>=1.0

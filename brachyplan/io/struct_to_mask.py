@@ -1,17 +1,17 @@
 """RTSTRUCT contour → 3D binary mask (rasterize).
 
-핵심: 컨투어 평면이 **환자 축방향(axial)이 아닐 수 있다.**
-자궁경부 브라키에서는 GEC-ESTRO 권고에 따라 applicator 축에 수직인
-para-transverse MR에 컨투어를 그리는 경우가 흔하다. 이때 평면 법선은
-z축과 수 도 기울어져 있고, 축방향 그리드로 래스터화하면 부피가 크게 틀린다.
+Key point: the contour planes **may not be patient-axial.**
+In cervical brachytherapy it is common, following the GEC-ESTRO recommendations, to draw contours on
+para-transverse MR perpendicular to the applicator axis. The plane normal is then tilted a few
+degrees from the z axis, and rasterizing on an axial grid gets the volume badly wrong.
 
-따라서 본 모듈은
-  1) RTSTRUCT 전체 점으로 컨투어 평면의 법선 w를 SVD로 추정하고,
-  2) 정규직교 기저 (u, v, w)를 만들어
-  3) 그 좌표계에 정의된 그리드에 래스터화한다.
-법선이 z축이면 자동으로 기존 축방향 동작과 같아진다.
+Therefore this module
+  1) estimates the normal w of the contour planes by SVD over all RTSTRUCT points,
+  2) builds an orthonormal basis (u, v, w), and
+  3) rasterizes onto a grid defined in that coordinate system.
+If the normal is the z axis, it automatically reduces to the previous axial behavior.
 
-의존성은 numpy만 사용한다.
+The only dependency is numpy.
 """
 
 from __future__ import annotations
@@ -24,13 +24,13 @@ import pydicom
 
 
 # ---------------------------------------------------------------------------
-# ROI 이름 정규화
+# ROI name normalization
 # ---------------------------------------------------------------------------
-# RTSTRUCT의 ROIName은 기관/플래너마다 다르다 (CTV_HR, HRCTV, HR-CTV, sigmoid ...).
-# 파이프라인 전체는 아래 표준 이름을 쓰므로, 마스크를 만들 때 한 번 매핑한다.
-# 키는 영숫자만 남기고 소문자로 만든 형태다.
+# ROIName in RTSTRUCT differs by institution/planner (CTV_HR, HRCTV, HR-CTV, sigmoid ...).
+# The whole pipeline uses the standard names below, so map once when building the masks.
+# Keys are lowercased with only alphanumerics kept.
 ROI_ALIASES: dict[str, str] = {
-    # 표적
+    # targets
     "hrctv": "HR_CTV", "ctvhr": "HR_CTV", "hrctvfinal": "HR_CTV",
     "ctvhrt": "HR_CTV", "hrctv1": "HR_CTV",
     "irctv": "IR_CTV", "ctvir": "IR_CTV", "ctvir1": "IR_CTV",
@@ -42,27 +42,27 @@ ROI_ALIASES: dict[str, str] = {
     "bowel": "Bowel", "bowelloops": "Bowel", "smallbowel": "Bowel",
     "urethra": "Urethra",
     "anus": "Anus", "analcanal": "Anus",
-    # 기타
+    # others
     "body": "BODY", "external": "BODY",
 }
 
 
 def canonical_roi_name(name: str) -> str:
-    """RTSTRUCT ROIName -> 파이프라인 표준 이름. 모르는 이름은 원본 그대로."""
+    """RTSTRUCT ROIName -> pipeline standard name. Unknown names are returned unchanged."""
     key = re.sub(r"[^a-z0-9]", "", str(name).strip().lower())
     return ROI_ALIASES.get(key, str(name).strip())
 
 
 # ---------------------------------------------------------------------------
-# 컨투어 평면 좌표계
+# Contour plane coordinate system
 # ---------------------------------------------------------------------------
 @dataclass
 class ContourFrame:
-    """컨투어가 놓인 평면들의 좌표계."""
+    """Coordinate system of the planes the contours lie on."""
 
-    rotation: np.ndarray   # (3,3) 행 = u, v, w (정규직교). w = 평면 법선
-    tilt_deg: float        # z축과 w 사이의 각도
-    planarity_mm: float    # 각 컨투어의 평면 이탈 최대치 (0에 가까워야 정상)
+    rotation: np.ndarray   # (3,3) rows = u, v, w (orthonormal). w = plane normal
+    tilt_deg: float        # angle between the z axis and w
+    planarity_mm: float    # maximum out-of-plane deviation of each contour (should be close to 0)
 
     @property
     def normal(self) -> np.ndarray:
@@ -70,22 +70,22 @@ class ContourFrame:
 
 
 def _orthonormal_basis(w: np.ndarray) -> np.ndarray:
-    """법선 w로부터 정규직교 기저 (u, v, w)를 만든다 (행렬의 행으로)."""
+    """Build an orthonormal basis (u, v, w) from the normal w (as matrix rows)."""
     w = np.asarray(w, dtype=float)
     w = w / np.linalg.norm(w)
-    # w와 가장 덜 평행한 축을 골라 u를 만든다
+    # pick the axis least parallel to w to build u
     seed = np.eye(3)[int(np.argmin(np.abs(w)))]
     u = np.cross(seed, w)
     u /= np.linalg.norm(u)
     v = np.cross(w, u)
     R = np.stack([u, v, w])
-    if np.linalg.det(R) < 0:      # 오른손 좌표계 유지
+    if np.linalg.det(R) < 0:      # keep a right-handed coordinate system
         R[1] = -R[1]
     return R
 
 
 def contour_frame(rtstruct_path: str, roi_names: list[str] | None = None) -> ContourFrame:
-    """RTSTRUCT의 모든 컨투어에서 공통 평면 법선을 추정한다."""
+    """Estimate the common plane normal from all contours of the RTSTRUCT."""
     rs = pydicom.dcmread(rtstruct_path)
     name_of = {int(s.ROINumber): canonical_roi_name(s.ROIName)
                for s in rs.StructureSetROISequence}
@@ -119,23 +119,23 @@ def contour_frame(rtstruct_path: str, roi_names: list[str] | None = None) -> Con
 
 
 # ---------------------------------------------------------------------------
-# 폴리곤 래스터화
+# Polygon rasterization
 # ---------------------------------------------------------------------------
 def rasterize_polygon(
     poly_xy: np.ndarray,
     x_coords: np.ndarray,
     y_coords: np.ndarray,
 ) -> np.ndarray:
-    """폴리곤 내부 판정 (even-odd crossing number).
+    """Point-in-polygon test (even-odd crossing number).
 
     Parameters
     ----------
-    poly_xy : (N, 2) 폴리곤 정점 (그리드 국소 좌표) [mm]
-    x_coords, y_coords : 그리드 국소 좌표 [mm], 오름차순
+    poly_xy : (N, 2) polygon vertices (grid local coordinates) [mm]
+    x_coords, y_coords : grid local coordinates [mm], ascending
 
     Returns
     -------
-    (ny, nx) bool 마스크
+    (ny, nx) bool mask
     """
     ny, nx = len(y_coords), len(x_coords)
     mask = np.zeros((ny, nx), dtype=bool)
@@ -156,9 +156,9 @@ def rasterize_polygon(
     x2, y2 = np.roll(x1, -1), np.roll(y1, -1)
 
     for a_x, a_y, b_x, b_y in zip(x1, y1, x2, y2):
-        if a_y == b_y:                       # 수평 변 제외
+        if a_y == b_y:                       # skip horizontal edges
             continue
-        cond = (a_y > Y) != (b_y > Y)        # +x 반직선이 이 변을 지나는가
+        cond = (a_y > Y) != (b_y > Y)        # does the +x ray cross this edge
         if not cond.any():
             continue
         t = (Y - a_y) / (b_y - a_y)
@@ -169,18 +169,18 @@ def rasterize_polygon(
 
 
 # ---------------------------------------------------------------------------
-# 3D 마스크
+# 3D masks
 # ---------------------------------------------------------------------------
 def build_masks(
     rtstruct_path: str,
     grid,
     roi_names: list[str] | None = None,
 ) -> dict[str, np.ndarray]:
-    """RTSTRUCT의 ROI들을 grid 형상의 bool 마스크로 변환.
+    """Convert the ROIs of an RTSTRUCT into bool masks with the grid's shape.
 
     Parameters
     ----------
-    grid : DoseGrid  (rotation 포함. 컨투어 평면 좌표계와 일치해야 정확하다)
+    grid : DoseGrid  (includes rotation. Must match the contour plane coordinate system to be accurate)
     """
     rs = pydicom.dcmread(rtstruct_path)
     name_of = {int(s.ROINumber): canonical_roi_name(s.ROIName)
@@ -200,12 +200,12 @@ def build_masks(
         if not len(contours):
             continue
 
-        # 국소 좌표로 변환 후 평면(w 오프셋)별로 묶기
+        # transform to local coordinates, then group by plane (w offset)
         planes: dict[float, list[np.ndarray]] = {}
         for c in contours:
             if str(getattr(c, "ContourGeometricType", "")) != "CLOSED_PLANAR":
                 continue
-            d = np.asarray(c.ContourData, dtype=float).reshape(-1, 3) @ R.T  # -> 국소
+            d = np.asarray(c.ContourData, dtype=float).reshape(-1, 3) @ R.T  # -> local
             key = round(float(np.mean(d[:, 2])), 2)
             planes.setdefault(key, []).append(d[:, :2])
         if not planes:
@@ -227,8 +227,8 @@ def build_masks(
             idx = int(np.argmin(np.abs(plane_w - wz)))
             if abs(plane_w[idx] - wz) <= half + 1e-6:
                 vol[k] = plane_masks[round(float(plane_w[idx]), 2)]
-        # 별칭 충돌(예: Sigmoid + Colon_Sigmoid) — 합집합을 쓴다. OAR D2cm3가 어느 쪽을
-        # 골랐는지에 좌우되지 않고 보수적인 값이 된다.
+        # Alias collision (e.g. Sigmoid + Colon_Sigmoid) — use the union. The OAR D2cm3 then does not depend on
+        # which one was picked and is a conservative value.
         out[name] = (out[name] | vol) if name in out else vol
 
     return out
@@ -240,13 +240,13 @@ def mask_volume_cm3(mask: np.ndarray, spacing: np.ndarray) -> float:
 
 def contour_volume_cm3(rtstruct_path: str, roi_name: str,
                        frame: ContourFrame | None = None) -> float:
-    """폴리곤 면적(신발끈) x 평면 간격으로 계산한 기준 부피 [cm^3].
+    """Reference volume [cm^3] computed as polygon area (shoelace) x plane spacing.
 
-    래스터화 부피의 검증용 — 그리드 해상도에 의존하지 않는다.
-    면적은 컨투어 평면 안에서 계산하므로 oblique 평면에서도 정확하다.
+    For validating the rasterized volume — it does not depend on grid resolution.
+    The area is computed within the contour plane, so it is accurate for oblique planes too.
 
-    주의: 같은 평면의 폴리곤 면적을 단순 합산하므로 구멍(hole)이 있는
-    구조물에서는 과대평가된다. 그런 경우 XOR로 처리하는 래스터화 쪽이 옳다.
+    Note: polygon areas on the same plane are simply summed, so structures with
+    holes are overestimated. In that case the rasterization, which handles them with XOR, is correct.
     """
     if frame is None:
         frame = contour_frame(rtstruct_path)

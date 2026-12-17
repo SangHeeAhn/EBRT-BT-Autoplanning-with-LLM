@@ -1,6 +1,6 @@
-"""시스템 화면용 조회: 데이터 점검, 작업 현황, 로그 분석, 시스템 정보.
+"""Queries for the system screen: data check, job status, log analysis, system information.
 
-읽기만 한다. 환자 이름·ID 태그는 읽지 않는다 (modality, UID, 위치, ROI 이름만).
+Read-only. Patient name / ID tags are not read (only modality, UID, position, ROI names).
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _signature(files: list[Path]) -> tuple:
 
 
 def scan_folder(folder: Path) -> dict:
-    """폴더 하나의 DICOM 구성. 파일이 바뀌지 않았으면 캐시를 돌려준다."""
+    """DICOM composition of one folder. Returns the cache if the files have not changed."""
     files = _files(folder)
     sig = _signature(files)
     hit = _cache.get(str(folder))
@@ -138,14 +138,14 @@ def _check(s: dict, kind: str, required: tuple[str, ...]) -> list[dict]:
 
 
 def data_report(engine) -> dict:
-    """케이스별 DICOM 구성과 처리 산출물 점검."""
+    """Check the DICOM composition and processing outputs of each case."""
     required = engine.cfg().required_structures
     cases = []
     for d in sorted(p for p in engine.data.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
         try:
             lay = find_case(d)
         except FileNotFoundError:
-            # ebrt/, bt/fxN 구조가 아닌 폴더: 가져오기 전의 원본 export로 본다
+            # Folders not in the ebrt/, bt/fxN layout: treated as raw exports before import
             fl = _files(d)
             cases.append({"id": d.name, "label": d.name, "raw": True, "ebrt": None, "fractions": [],
                           "n_files": len(fl), "size_mb": round(sum(p.stat().st_size for p in fl) / 1e6, 1),
@@ -212,7 +212,7 @@ def _fractions(engine):
 
 
 def jobs_report(engine, stage_text: dict) -> dict:
-    """지금 계산 중인 작업, 대기열, fraction별 최근 상태와 걸린 시간."""
+    """Jobs being computed now, the queue, and the latest state and elapsed time per fraction."""
     with engine.q.mutex:
         waiting = [{"kind": k, "case": c, "fx": f} for k, c, f, _ in list(engine.q.queue)]
     rows = []
@@ -246,7 +246,7 @@ def _analyse(name: str, lines: list[str], **extra) -> dict:
 
 
 def logs_report(engine) -> dict:
-    """fraction별 처리 기록과 output/logs 의 일괄 실행 로그를 오류·경고로 나눠 보여 준다."""
+    """Show the per-fraction processing records and the batch-run logs in output/logs, split into errors and warnings."""
     out = []
     for case, fx in _fractions(engine):
         st = engine.state(case, fx)

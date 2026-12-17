@@ -1,15 +1,15 @@
-"""선택 전 검토 자료 — 임상 plan과 시나리오의 선량분포·DVH·dwell time 비교.
+"""Review material before selection — comparison of dose distribution, DVH and dwell times of the clinical plan and the scenarios.
 
-웹 화면의 "선량·DVH 검토" 탭이 읽는 review.json을 만든다. 숫자는 전부
-TG-43 엔진이 계산한 값이고, 화면은 그리기만 한다.
+Builds the review.json read by the "Dose/DVH review" tab of the web UI. All numbers are
+values computed by the TG-43 engine; the UI only draws them.
 
-담는 것
-  * 단면 선량: 컨투어 평면(그리드 z축)의 표적 주변 슬라이스만. 처방선량 대비
-    %로 바꿔 uint8(0~255 ↔ 0~DOSE_PCT_MAX %)로 압축, base64. 차이맵은 화면에서
-    두 배열을 빼서 그린다.
-  * 구조물 마스크: 같은 슬라이스를 비트 단위로 묶어 base64. 윤곽은 화면에서 추출.
-  * DVH 곡선: 구조물별 누적 체적(%) vs 선량(Gy). 임상 + 시나리오.
-  * dwell: 채널·그리드 좌표(복셀 단위)·임상 시간. 시나리오 시간은 scenarios에 있음.
+Contents
+  * Slice dose: only slices around the target on the contour planes (grid z axis). Converted to % of the
+    prescription dose, compressed to uint8 (0-255 ↔ 0-DOSE_PCT_MAX %), base64. The difference map is drawn
+    in the UI by subtracting the two arrays.
+  * Structure masks: the same slices bit-packed, base64. Contours are extracted in the UI.
+  * DVH curves: per-structure cumulative volume (%) vs dose (Gy). Clinical + scenarios.
+  * dwell: channel, grid coordinates (voxel units), clinical times. Scenario times are in scenarios.
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ import numpy as np
 
 from ..optim.pipeline import DEFAULT_TARGETS, PlanContext
 
-DOSE_PCT_MAX = 400.0        # uint8 255 에 대응하는 %Rx (해상도 약 1.6 %)
-SLICE_MARGIN_MM = 10.0      # 표적 상하로 더 담는 두께
+DOSE_PCT_MAX = 400.0        # %Rx corresponding to uint8 255 (resolution about 1.6 %)
+SLICE_MARGIN_MM = 10.0      # thickness included above and below the target
 DVH_POINTS = 200
 
 
@@ -54,7 +54,7 @@ def _mask_slices(m: np.ndarray, z0: int, z1: int) -> list[str]:
 
 
 def dvh_curve(dose: np.ndarray, bins: np.ndarray) -> np.ndarray:
-    """누적 DVH: bins[i] 이상을 받는 체적 비율 [%]."""
+    """Cumulative DVH: volume fraction [%] receiving at least bins[i]."""
     if dose.size == 0:
         return np.zeros_like(bins)
     srt = np.sort(dose)
@@ -64,14 +64,14 @@ def dvh_curve(dose: np.ndarray, bins: np.ndarray) -> np.ndarray:
 
 
 def _view(ctx: PlanContext, z0: int, z1: int) -> dict:
-    """화면 표시 규칙 — 환자 방향(앞이 위, 환자 왼쪽이 화면 오른쪽)과 구조물 주변 자르기.
+    """Display convention — patient orientation (anterior up, patient left on screen right) and cropping around the structures.
 
-    그리드 면내축(u, v)은 컨투어 평면에서 SVD로 잡은 것이라 환자축과 순서·부호가
-    임의다. 환자 x(좌우)에 가장 가까운 축을 화면 가로, y(앞뒤)에 가까운 축을
-    화면 세로로 놓고, +x → 오른쪽, +y(뒤) → 아래가 되도록 뒤집는다.
+    The in-plane grid axes (u, v) come from SVD of the contour planes, so their order and sign relative to the
+    patient axes are arbitrary. The axis closest to patient x (left-right) becomes the screen horizontal, the one closest
+    to y (anterior-posterior) the screen vertical, and they are flipped so that +x → right and +y (posterior) → down.
     """
     R = ctx.grid.rotation
-    u, v = R[0], R[1]                     # 그리드 x축, y축의 환자좌표 방향
+    u, v = R[0], R[1]                     # patient-coordinate directions of the grid x and y axes
     if abs(u[0]) >= abs(v[0]):
         col, row = ("x", u), ("y", v)
     else:
@@ -95,7 +95,7 @@ def _view(ctx: PlanContext, z0: int, z1: int) -> dict:
 
 
 def build_review(ctx: PlanContext, scenarios: list, clinical_t: np.ndarray) -> dict:
-    """review.json 내용. scenarios는 Scenario 리스트(key, name, t)."""
+    """Contents of review.json. scenarios is a list of Scenario (key, name, t)."""
     rx = float(ctx.prescription_gy)
     z0, z1 = _slice_range(ctx)
     nz, ny, nx = ctx.grid.shape
@@ -104,7 +104,7 @@ def build_review(ctx: PlanContext, scenarios: list, clinical_t: np.ndarray) -> d
     plans = [("clinical", "임상", np.asarray(clinical_t, float))] + \
             [(s.key, s.name, np.asarray(s.t, float)) for s in scenarios]
 
-    # DVH 축: 0 ~ 3 x 처방 (OAR은 그 아래에서 다 끝난다)
+    # DVH axis: 0 to 3 x prescription (OARs all end below that)
     bins = np.linspace(0.0, 3.0 * rx, DVH_POINTS)
     dvh: dict[str, dict[str, list[float]]] = {n: {} for n in ctx.kernels}
     out_plans = {}
@@ -117,7 +117,7 @@ def build_review(ctx: PlanContext, scenarios: list, clinical_t: np.ndarray) -> d
         for n, d in doses.items():
             dvh[n][key] = [round(float(v), 2) for v in dvh_curve(d, bins)]
 
-    # dwell 그리드 좌표 (복셀 단위, 실수)
+    # dwell grid coordinates (voxel units, float)
     o = ctx.grid.local_origin()
     loc = ctx.grid.to_local(np.array([d.position for d in ctx.plan.dwells]))
     dwells = []

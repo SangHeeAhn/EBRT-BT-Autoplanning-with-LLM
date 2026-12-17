@@ -1,4 +1,4 @@
-# 코드와 설정만 추적한다 (화이트리스트). 환자 데이터·결과·모델 가중치는 올리지 않는다.
+# Track only code and configuration (whitelist). Patient data, results and model weights are not uploaded.
 *
 !*/
 !*.py

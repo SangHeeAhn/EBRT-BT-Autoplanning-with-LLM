@@ -1,8 +1,8 @@
-"""Memory — 파라미터 → 결과 궤적 저장.
+"""Memory — stores the parameter → result trajectory.
 
-LLM이 같은 실수를 반복하지 않도록 최근 이력을 프롬프트에 넣는다.
-GPT-RadPlan(arXiv:2406.15609)과 DRL 기반 자동계획(arXiv:2506.11957)이
-공통으로 쓰는 구조다.
+Recent history is put into the prompt so that the LLM does not repeat the same mistakes.
+This structure is shared by GPT-RadPlan (arXiv:2406.15609) and DRL-based automated planning
+(arXiv:2506.11957).
 """
 
 from __future__ import annotations
@@ -16,19 +16,19 @@ import numpy as np
 @dataclass
 class Step:
     iteration: int
-    params: dict                       # 이 반복에서 사용한 전체 파라미터
+    params: dict                       # full parameters used in this iteration
     score: float
     n_met: int
     n_goals: int
     hard_violations: list[str]
-    key_metrics: dict                  # 요약용 소수 지표
-    reasoning: str = ""                # 이 파라미터를 만든 근거 (직전 제안)
+    key_metrics: dict                  # a few metrics for the summary
+    reasoning: str = ""                # rationale that produced these parameters (the previous proposal)
     source: str = ""                   # llm | heuristic | initial
     t: list[float] = field(default_factory=list, repr=False)
 
     @property
     def acceptable_step(self) -> bool:
-        """이 스텝이 필수 목표를 모두 지켰는가."""
+        """Whether this step satisfied all required goals."""
         return not self.hard_violations
 
     def summary(self) -> str:
@@ -53,19 +53,19 @@ class Memory:
     def best(self) -> Step | None:
         if not self.steps:
             return None
-        # 필수 목표를 지킨 plan을 우선하고, 그 안에서 점수가 높은 것
+        # Prefer plans that satisfy the required goals, and among them the one with the highest score
         ok = [s for s in self.steps if not s.hard_violations]
         pool = ok or self.steps
         return max(pool, key=lambda s: s.score)
 
     def improved(self, min_delta: float = 0.1) -> bool:
-        """직전 대비 점수가 유의하게 올랐는가."""
+        """Whether the score rose significantly over the previous step."""
         if len(self.steps) < 2:
             return True
         return self.steps[-1].score > self.steps[-2].score + min_delta
 
     def stagnant_for(self, min_delta: float = 0.1) -> int:
-        """최고점 이후 개선 없이 지난 반복 수."""
+        """Number of iterations elapsed without improvement since the best score."""
         if not self.steps:
             return 0
         best_i = max(range(len(self.steps)), key=lambda i: self.steps[i].score)
@@ -73,7 +73,7 @@ class Memory:
 
     # ------------------------------------------------------------------
     def prompt_text(self) -> str:
-        """LLM 프롬프트에 넣을 이력 요약."""
+        """History summary for the LLM prompt."""
         if not self.steps:
             return "(아직 없음 — 첫 시도입니다)"
         recent = self.steps[-self.keep:]

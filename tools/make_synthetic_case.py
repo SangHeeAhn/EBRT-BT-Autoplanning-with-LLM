@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""합성 팬텀 케이스 생성 — 환자 데이터 없이 파이프라인 전체를 시험하기 위한 DICOM.
+"""Generate a synthetic phantom case — DICOM for testing the whole pipeline without patient data.
 
-만드는 것 (모두 가상의 기하, 식별 정보 없음)
-    <out>/ebrt/        CT, RTSTRUCT, RTPLAN(25 fx), RTDOSE(45 Gy 균일 + 선택적 boost)
-    <out>/bt/fx1, fx2  CT(applicator 포함), RTSTRUCT, brachy RTPLAN(균일 dwell time)
+What is created (all fictitious geometry, no identifying information)
+    <out>/ebrt/        CT, RTSTRUCT, RTPLAN(25 fx), RTDOSE(45 Gy uniform + optional boost)
+    <out>/bt/fx1, fx2  CT(with applicator), RTSTRUCT, brachy RTPLAN(uniform dwell time)
     <out>/case.json
 
-EBRT와 BT는 좌표계가 다르고(알려진 이동), 방광 크기와 직장 위치가 달라 변형정합이
-필요한 상황을 흉내 낸다. 정답 이동량은 case.json의 synthetic_truth에 기록한다.
+EBRT and BT have different coordinate frames (known shift), and bladder size and rectum position differ,
+mimicking a situation that needs deformable registration. The ground-truth shift is recorded in synthetic_truth of case.json.
 
     python tools/make_synthetic_case.py --out data/SYN001 --boost
 """
@@ -37,7 +37,7 @@ SPACING = np.array([3.0, 3.0, 3.0])          # (dx, dy, dz) mm
 
 
 # ---------------------------------------------------------------------------
-# 해부 모형 (해부 좌표, mm). 타원체: (중심, 반지름) / 원기둥: (중심xy, 반지름, z범위)
+# Anatomy model (anatomical coordinates, mm). Ellipsoid: (center, radii) / cylinder: (center xy, radius, z range)
 # ---------------------------------------------------------------------------
 def anatomy(bladder_scale: float = 1.0, rectum_shift_y: float = 0.0) -> dict:
     return {
@@ -60,7 +60,7 @@ def inside(shape, X, Y, Z) -> np.ndarray:
 
 
 def contour_at(shape, z: float, n: int = 48) -> np.ndarray | None:
-    """해부 좌표 z 단면의 폐곡선 (N,2). 단면이 없으면 None."""
+    """Closed contour (N,2) of the cross-section at anatomical coordinate z. None if there is no cross-section."""
     ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
     if shape[0] == "ell":
         (cx, cy, cz), (rx, ry, rz) = shape[1], shape[2]
@@ -75,7 +75,7 @@ def contour_at(shape, z: float, n: int = 48) -> np.ndarray | None:
     return np.stack([cx + r * np.cos(ang), cy + r * np.sin(ang)], axis=1)
 
 
-# 표준 applicator (해부 좌표): tandem + 좌우 ovoid
+# Standard applicator (anatomical coordinates): tandem + left/right ovoids
 def dwell_positions() -> dict[int, np.ndarray]:
     tandem = np.array([[0.0, 0.0, z] for z in np.arange(-20.0, 36.0, 5.0)])
     left = np.array([[-15.0, 0.0, z] for z in (-28.0, -23.0, -18.0)])
@@ -84,7 +84,7 @@ def dwell_positions() -> dict[int, np.ndarray]:
 
 
 # ---------------------------------------------------------------------------
-# DICOM 쓰기
+# DICOM writing
 # ---------------------------------------------------------------------------
 def _base(sop_class: str, modality: str, study_uid: str, patient_id: str) -> FileDataset:
     meta = FileMetaDataset()
@@ -118,17 +118,17 @@ def grid_axes(shape_zyx, origin):
 
 def make_hu(shapes: dict, offset: np.ndarray, shape_zyx, origin, applicator: bool,
             couch: str = "posterior") -> np.ndarray:
-    """프레임 좌표 격자 위의 HU. offset = 해부 좌표 -> 프레임 좌표 이동."""
+    """HU on a grid in frame coordinates. offset = shift from anatomical to frame coordinates."""
     x, y, z = grid_axes(shape_zyx, origin)
     Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
-    Xa, Ya, Za = X - offset[0], Y - offset[1], Z - offset[2]      # 해부 좌표
+    Xa, Ya, Za = X - offset[0], Y - offset[1], Z - offset[2]      # anatomical coordinates
     hu = np.full(shape_zyx, -1000.0)
     body = (Xa / 165.0) ** 2 + (Ya / 105.0) ** 2 <= 1.0
     hu[body] = 0.0
-    # 테이블: 누운 자세는 등 쪽(+y), 엎드린 자세는 배 쪽(-y)에 찍힌다
+    # Table: imaged on the back side (+y) when supine, on the belly side (-y) when prone
     cy = 114.0 if couch == "posterior" else -114.0
     hu[(np.abs(Ya - cy) <= 4.5) & (np.abs(Xa) <= 175.0)] = 350.0
-    for sx in (-1, 1):                                           # 골반뼈 (정합 기준)
+    for sx in (-1, 1):                                           # pelvic bones (registration reference)
         bone = ((Xa - sx * 95) / 22.0) ** 2 + ((Ya - 10) / 45.0) ** 2 + (Za / 70.0) ** 2 <= 1.0
         hu[bone] = 700.0
     sac = (Xa / 35.0) ** 2 + ((Ya - 78) / 14.0) ** 2 + ((Za - 20) / 60.0) ** 2 <= 1.0
@@ -145,7 +145,7 @@ def make_hu(shapes: dict, offset: np.ndarray, shape_zyx, origin, applicator: boo
 
 def write_ct(folder: Path, hu: np.ndarray, origin, for_uid: str, study: str, pid: str,
              position: str = "HFS") -> None:
-    """position이 HFP/FFP면 실제 스캐너처럼 행·열이 환자 -x / -y로 진행하도록 쓴다."""
+    """If position is HFP/FFP, write rows/columns running toward patient -x / -y, as a real scanner does."""
     series = generate_uid()
     prone = position.endswith("P")
     for k in range(hu.shape[0]):
@@ -338,14 +338,14 @@ def make_case(out: str | Path, boost: bool = True, n_bt_fractions: int = 2,
               planned_fractions: int = 5, ebrt_shift=(12.0, -8.0, 30.0),
               bt_time_s: float | None = None, quiet: bool = False,
               technique: str = "VMAT", prone: bool = False) -> Path:
-    """technique = "VMAT" | "3D-CRT". prone=True면 EBRT CT를 엎드린 자세(HFP)로 만든다:
-    영상 방향이 뒤집히고, 테이블이 배 쪽에 찍히고, 방광이 더 차고 직장이 더 밀린다."""
+    """technique = "VMAT" | "3D-CRT". If prone=True, the EBRT CT is made in the prone position (HFP):
+    the image orientation is flipped, the table is imaged on the belly side, the bladder is fuller and the rectum is pushed further."""
     out = Path(out)
     pid = "SYN" + out.name[-3:].upper()
     study = generate_uid()
     truth = {"ebrt_shift_mm": list(ebrt_shift), "bt_shifts_mm": {}}
 
-    # --- EBRT: 방광이 더 차 있고 직장이 5 mm 뒤, applicator 없음 -----------------
+    # --- EBRT: bladder fuller and rectum 5 mm posterior, no applicator -----------------
     e_pos = "HFP" if prone else "HFS"
     e_shapes = anatomy(bladder_scale=1.3, rectum_shift_y=8.0) if prone \
         else anatomy(bladder_scale=1.2, rectum_shift_y=5.0)
@@ -363,8 +363,8 @@ def make_case(out: str | Path, boost: bool = True, n_bt_fractions: int = 2,
     Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
     Xa, Ya, Za = X - e_off[0], Y - e_off[1], Z - e_off[2]
     r = np.sqrt((Xa / 110.0) ** 2 + (Ya / 85.0) ** 2 + (Za / 85.0) ** 2)
-    dose = 45.0 / (1.0 + np.exp((r - 1.0) * 14.0))             # 골반 45 Gy, 가장자리에서 감소
-    if boost:                                                  # 직장·S상결장 쪽 SIB boost
+    dose = 45.0 / (1.0 + np.exp((r - 1.0) * 14.0))             # pelvis 45 Gy, falling off at the edge
+    if boost:                                                  # SIB boost toward the rectum and sigmoid
         d2 = (Xa - 28) ** 2 + (Ya - 30) ** 2 + (Za - 25) ** 2
         dose = dose + 12.5 * np.exp(-d2 / (2 * 16.0 ** 2))
     dose[hu < -500] = 0.0
@@ -392,7 +392,7 @@ def make_case(out: str | Path, boost: bool = True, n_bt_fractions: int = 2,
         plan_path = folder / "RP_bt.dcm"
         write_brachy_plan(plan_path, off, times, planned_fractions, 5.5, b_for, study, pid)
         if bt_time_s is None:
-            # 균일 dwell time을 HR-CTV D90 = 5.5 Gy가 되도록 배율 조정 (일부러 최적이 아닌 초기안)
+            # scale the uniform dwell times so that HR-CTV D90 = 5.5 Gy (a deliberately non-optimal initial plan)
             ctx = load_context(str(folder), spacing_mm=2.5)
             build_kernels(ctx, ["HR_CTV"])
             d90 = ctx.evaluate(ctx.clinical_t)["HR_CTV"]["D90_Gy"]

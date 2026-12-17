@@ -1,43 +1,43 @@
-"""최적화된 dwell time을 RTPLAN DICOM으로 내보내기.
+"""Export optimized dwell times as an RTPLAN DICOM.
 
-전략 — 원본을 복사해 **시간 관련 태그만** 수정한다
+Strategy — copy the original and modify **only the time-related tags**
 ----------------------------------------------------
-본 도구는 dwell **position**을 바꾸지 않는다 (원본 RTPLAN의 채널·제어점 기하를
-그대로 쓴다). 따라서 RTPLAN을 처음부터 만들 필요가 없고, 그래서도 안 된다.
-원본을 복사해 다음만 갱신하는 것이 가장 안전하다.
+This tool does not change dwell **positions** (it uses the channel and control-point geometry
+of the original RTPLAN as is). So there is no need to build an RTPLAN from scratch, and it must not be done.
+The safest approach is to copy the original and update only the following.
 
-  갱신하는 것
+  Updated
     - ChannelSequence[].ChannelTotalTime
-    - BrachyControlPointSequence[].CumulativeTimeWeight  (도착/출발 쌍)
+    - BrachyControlPointSequence[].CumulativeTimeWeight  (arrival/departure pair)
     - ChannelSequence[].FinalCumulativeTimeWeight
     - ApplicationSetupSequence[].TotalReferenceAirKerma  = S_K x sum(t) / 3600
-    - SOPInstanceUID / SeriesInstanceUID (새 인스턴스이므로 필수)
-    - ApprovalStatus = UNAPPROVED (아래 안전 항목 참조)
-    - RTPlanLabel / RTPlanName / RTPlanDescription (기계 생성 표시)
-    - (선택) DoseReferenceSequence[].TargetPrescriptionDose 를 재계산
+    - SOPInstanceUID / SeriesInstanceUID (required because it is a new instance)
+    - ApprovalStatus = UNAPPROVED (see the safety section below)
+    - RTPlanLabel / RTPlanName / RTPlanDescription (machine-generated marking)
+    - (optional) recompute DoseReferenceSequence[].TargetPrescriptionDose
 
-  건드리지 않는 것
-    - ControlPoint3DPosition, ControlPointRelativePosition (기하 불변)
-    - SourceSequence (선원, S_K, 기준일)
-    - StudyInstanceUID, FrameOfReferenceUID (같은 검사/좌표계)
-    - PatientID 등 환자 식별자
+  Left untouched
+    - ControlPoint3DPosition, ControlPointRelativePosition (geometry unchanged)
+    - SourceSequence (source, S_K, reference date)
+    - StudyInstanceUID, FrameOfReferenceUID (same study / frame of reference)
+    - Patient identifiers such as PatientID
 
-가중치 스케일
+Weight scale
 -------------
-DICOM에서 CumulativeTimeWeight는 상대값이고 절대시간은 ChannelTotalTime이 준다.
-본 케이스 원본은 plan 전체에서 (총가중치 / 총시간)이 일정했다
-(13.730131 s per weight unit). 그 스케일을 그대로 유지해 파일을 원본 관례에
-맞춘다. 스케일을 알 수 없으면 weight = seconds 로 둔다 (표준 위반 아님).
+In DICOM, CumulativeTimeWeight is relative and the absolute time is given by ChannelTotalTime.
+In the original of this case, (total weight / total time) was constant over the whole plan
+(13.730131 s per weight unit). That scale is kept as is so the file follows the convention
+of the original. If the scale is unknown, weight = seconds is used (not a standard violation).
 
-★ 안전
+★ Safety
 -------
-- **ApprovalStatus는 강제로 UNAPPROVED**로 만든다. 기계가 만든 계획이
-  "승인됨"으로 보이면 안 된다. 원본의 리뷰 정보(ReviewerName 등)도 지운다.
-- 라벨과 설명에 기계 생성 표시를 남긴다.
-- 조사기 시간 분해능(기본 0.1 s)으로 **양자화**하고, 그로 인한 선량 변화를
-  보고한다. 양자화를 무시하면 계산 선량과 실제 조사 선량이 달라진다.
-- 이 파일은 **연구용**이다. TPS로 다시 불러 선량을 재계산하고 독립 검증을
-  거쳐야 하며, 그대로 조사에 쓰면 안 된다.
+- **ApprovalStatus is forced to UNAPPROVED**. A machine-generated plan must not
+  appear as "approved". The review information of the original (ReviewerName etc.) is removed too.
+- A machine-generated marking is left in the label and description.
+- Times are **quantized** to the afterloader time resolution (default 0.1 s), and the resulting dose
+  change is reported. Ignoring quantization makes the computed dose differ from the delivered dose.
+- This file is for **research use**. It must be re-imported into the TPS, have its dose recomputed and
+  pass independent verification; it must not be used for delivery as is.
 """
 
 from __future__ import annotations
@@ -50,12 +50,12 @@ import numpy as np
 import pydicom
 from pydicom.uid import generate_uid
 
-# DICOM DS(Decimal String)는 16자 제한
+# DICOM DS (Decimal String) is limited to 16 characters
 _DS_MAX = 16
 
 
 def _ds(value: float) -> str:
-    """DS VR에 맞는 문자열. 16자를 넘지 않게 유효숫자를 줄인다."""
+    """String that fits the DS VR. Reduces significant digits so it does not exceed 16 characters."""
     v = float(value)
     if v == 0:
         return "0.0"
@@ -67,7 +67,7 @@ def _ds(value: float) -> str:
 
 
 def quantize_times(times_s, resolution_s: float = 0.1) -> np.ndarray:
-    """조사기 시간 분해능으로 반올림. resolution_s <= 0 이면 그대로 둔다."""
+    """Round to the afterloader time resolution. Left unchanged if resolution_s <= 0."""
     t = np.asarray(times_s, dtype=float)
     if resolution_s and resolution_s > 0:
         t = np.round(t / resolution_s) * resolution_s
@@ -134,41 +134,41 @@ class ExportReport:
 
 # ---------------------------------------------------------------------------
 def uid_root_of(uid: str) -> str:
-    """UID의 조직 루트를 추정한다 — 마지막 3개 성분을 뺀 앞부분.
+    """Estimate the organization root of a UID — the leading part without the last 3 components.
 
-    Nucletron/Oncentra는 `1.3.6.1.4.1.2452.6.<a>.<b>.<c>.<d>` 형태를 쓴다.
-    같은 루트를 유지하면 수신 시스템의 UID 화이트리스트/길이 가정에 걸릴
-    가능성이 줄어든다.
+    Nucletron/Oncentra uses the form `1.3.6.1.4.1.2452.6.<a>.<b>.<c>.<d>`.
+    Keeping the same root makes it less likely to trip the receiving system's
+    UID whitelist or length assumptions.
     """
     parts = str(uid).split(".")
     return ".".join(parts[:-3]) if len(parts) > 4 else str(uid)
 
 
 def short_uid(root: str, max_len: int = 60) -> str:
-    """`root` 아래에 난수 UID를 만들되 길이를 `max_len` 이하로 맞춘다.
+    """Create a random UID under `root`, keeping its length at or below `max_len`.
 
-    왜 필요한가
+    Why this is needed
     -----------
-    pydicom의 `generate_uid()`는 정확히 64자 UID를 만든다. DICOM 상한이 64라
-    규격 위반은 아니지만, 널 종단 포함 65바이트를 가정하지 않은 구형 파서에서
-    깨지는 사례가 알려져 있다. 원본 plan의 UID가 60~61자라면 같은 길이대로
-    맞춰 주는 편이 안전하다.
+    pydicom's `generate_uid()` creates UIDs of exactly 64 characters. The DICOM limit is 64, so this
+    is not a violation, but older parsers that do not allow for 65 bytes including the null terminator
+    are known to break. If the UIDs of the original plan are 60-61 characters long, it is safer
+    to match that length range.
     """
     import random
     root = str(root).rstrip(".")
     budget = max_len - len(root) - 1
     if budget < 4:
         raise ValueError(f"UID 루트가 너무 깁니다: {root!r} (max_len={max_len})")
-    # 첫 자리는 0이 되지 않게 (선행 0 금지)
+    # The first digit must not be 0 (no leading zeros)
     digits = [str(random.randint(1, 9))]
     digits += [str(random.randint(0, 9)) for _ in range(budget - 1)]
     return root + "." + "".join(digits)
 
 
 def _weight_scale(rtplan) -> float:
-    """원본의 (총 CumulativeTimeWeight / 총 ChannelTotalTime) [weight per second].
+    """(total CumulativeTimeWeight / total ChannelTotalTime) of the original [weight per second].
 
-    구할 수 없으면 1.0 (weight = seconds).
+    1.0 if it cannot be determined (weight = seconds).
     """
     w_sum = 0.0
     t_sum = 0.0
@@ -195,32 +195,32 @@ def write_rtplan(
     uid_style: str = "pydicom",
     new_private_uid: bool = False,
 ) -> ExportReport:
-    """dwell time을 갱신한 RTPLAN을 저장한다.
+    """Save an RTPLAN with updated dwell times.
 
     Parameters
     ----------
-    dwell_times_s : (n_dwell,) 초 단위. **원본 RTPLAN의 dwell 순서**와 같아야 한다
-        (`brachyplan.io.load_plan`이 만드는 순서: 채널 순 -> 제어점 쌍 순).
-    time_resolution_s : 조사기 시간 분해능. 0이면 양자화하지 않음.
-    recompute_dose_points_with : (calc, sk) 튜플을 주면 DoseReferenceSequence의
-        point 선량을 TG-43으로 재계산해 갱신한다.
-    keep_series_uid : True면 SeriesInstanceUID를 원본 그대로 둔다. 수신 TPS가
-        "자기가 만든 시리즈"의 plan만 온전히 재구성하는 경우에 쓴다.
-    uid_style : 새 UID 생성 방식.
-        "pydicom" — `generate_uid()` (64자, pydicom 등록 루트). 표준 준수.
-        "source"  — 원본 UID의 조직 루트를 이어받고 길이도 원본에 맞춘다.
-                    구형 수신 시스템 호환용. **다른 벤더의 UID 루트를 빌려
-                    쓰는 것이므로 연구 목적 외 배포/전송에는 쓰지 말 것.**
-    new_private_uid : True면 벤더 私有 plan 식별 UID (0021,1000)도 새로
-        발급한다. 수신 TPS가 이 태그로 plan 동일성을 판정해 import를 중복으로
-        보고 무시하는 경우의 회피책이다.
+    dwell_times_s : (n_dwell,) in seconds. Must be in the **dwell order of the original RTPLAN**
+        (the order produced by `brachyplan.io.load_plan`: by channel -> by control-point pair).
+    time_resolution_s : afterloader time resolution. 0 means no quantization.
+    recompute_dose_points_with : if a (calc, sk) tuple is given, the point doses of
+        DoseReferenceSequence are recomputed with TG-43 and updated.
+    keep_series_uid : if True, SeriesInstanceUID is kept as in the original. Used when the receiving
+        TPS fully reconstructs only plans of "series it created itself".
+    uid_style : how new UIDs are generated.
+        "pydicom" — `generate_uid()` (64 characters, pydicom registered root). Standard-compliant.
+        "source"  — inherits the organization root of the original UID and matches its length too.
+                    For compatibility with older receiving systems. **This borrows another vendor's
+                    UID root, so do not use it for distribution/transfer outside research purposes.**
+    new_private_uid : if True, the vendor-private plan identification UID (0021,1000) is also newly
+        issued. A workaround for when the receiving TPS uses this tag to judge plan identity and
+        ignores the import as a duplicate.
     """
     ds = pydicom.dcmread(src_rtplan_path)
 
     if not hasattr(ds, "ApplicationSetupSequence"):
         raise ValueError("brachytherapy RTPLAN이 아닙니다 (ApplicationSetupSequence 없음)")
 
-    # --- dwell 수 확인 --------------------------------------------------
+    # --- check the number of dwells -------------------------------------
     pairs: list[tuple] = []          # (setup, channel, [(cp_arrive, cp_depart), ...])
     for setup in ds.ApplicationSetupSequence:
         for ch in setup.ChannelSequence:
@@ -243,7 +243,7 @@ def write_rtplan(
     channels: list[dict] = []
     empty_channels: list[int] = []
 
-    # --- 채널별 갱신 -----------------------------------------------------
+    # --- update per channel ----------------------------------------------
     k = 0
     total_time = 0.0
     total_time_orig = 0.0
@@ -266,7 +266,7 @@ def write_rtplan(
         if t_sum > 0:
             ch.FinalCumulativeTimeWeight = _ds(cum * scale)
         else:
-            # 0/0 을 피한다: 모든 가중치 0, Final은 1
+            # avoid 0/0: all weights 0, Final is 1
             ch.FinalCumulativeTimeWeight = _ds(1.0)
             empty_channels.append(int(ch.ChannelNumber))
             warnings.append(
@@ -281,13 +281,13 @@ def write_rtplan(
             "total_time_original_s": t_orig,
         })
 
-    # --- TRAK 재계산 -----------------------------------------------------
+    # --- recompute TRAK --------------------------------------------------
     sk = float(ds.SourceSequence[0].ReferenceAirKermaRate)
     trak_orig = float(getattr(ds.ApplicationSetupSequence[0],
                               "TotalReferenceAirKerma", 0) or 0)
     trak = sk * total_time / 3600.0
-    # 여러 application setup이면 채널 시간을 setup별로 합산해야 하지만,
-    # 본 도구가 다루는 자궁경부 IC/IS plan은 setup이 하나다.
+    # With several application setups the channel times would have to be summed per setup,
+    # but the cervical IC/IS plans handled by this tool have a single setup.
     if len(ds.ApplicationSetupSequence) == 1:
         ds.ApplicationSetupSequence[0].TotalReferenceAirKerma = _ds(trak)
     else:
@@ -296,17 +296,17 @@ def write_rtplan(
             f"TotalReferenceAirKerma를 갱신하지 않았습니다. 직접 확인하십시오."
         )
 
-    # --- dose point 재계산 (선택) -----------------------------------------
+    # --- recompute dose points (optional) ---------------------------------
     updated_points: dict[str, float] = {}
     original_points: dict[str, float] = {}
     if recompute_dose_points_with is not None and "DoseReferenceSequence" in ds:
         calc, sk_calc = recompute_dose_points_with
         from .dicom_loader import load_plan
-        # 갱신된 시간으로 dwell 재구성 (위치는 원본과 동일)
+        # rebuild the dwells with the updated times (positions same as the original)
         tmp = load_plan(src_rtplan_path)
         for d, ti in zip(tmp.dwells, t_new):
             d.time_s = float(ti)
-        # dose point 좌표는 RTDOSE에 있으므로, RTPLAN에 좌표가 없으면 건너뛴다
+        # dose point coordinates are in the RTDOSE, so skip if the RTPLAN has no coordinates
         for dref in ds.DoseReferenceSequence:
             name = str(getattr(dref, "DoseReferenceDescription", "")).strip()
             pos = getattr(dref, "DoseReferencePointCoordinates", None)
@@ -325,7 +325,7 @@ def write_rtplan(
                 "point 선량을 재계산하지 못했습니다. 기록된 값은 원본(구버전) 값입니다."
             )
 
-    # --- 식별자 / 승인상태 -------------------------------------------------
+    # --- identifiers / approval status -------------------------------------
     now = datetime.datetime.now()
     old_sop = str(getattr(ds, "SOPInstanceUID", ""))
     old_series = str(getattr(ds, "SeriesInstanceUID", ""))
@@ -351,7 +351,7 @@ def write_rtplan(
     if not keep_series_uid:
         ds.SeriesInstanceUID = make_uid(old_series or old_sop)
 
-    # 벤더 私有 plan 식별 UID. 값의 의미는 비공개 사양이므로 기본은 손대지 않는다.
+    # Vendor-private plan identification UID. Its meaning is an undisclosed specification, so by default it is left alone.
     if new_private_uid:
         tag = pydicom.tag.Tag(0x0021, 0x1000)
         if tag in ds and str(getattr(ds[tag], "VR", "")) == "UI":
@@ -366,14 +366,14 @@ def write_rtplan(
     ds.RTPlanDate = now.strftime("%Y%m%d")
     ds.RTPlanTime = now.strftime("%H%M%S")
 
-    # 기계 생성 계획은 절대 '승인됨'이어서는 안 된다
+    # A machine-generated plan must never be 'approved'
     ds.ApprovalStatus = "UNAPPROVED"
     for tag in ("ReviewDate", "ReviewTime", "ReviewerName"):
         if tag in ds:
             delattr(ds, tag)
 
     base_label = str(getattr(ds, "RTPlanLabel", "PLAN"))
-    ds.RTPlanLabel = (base_label + label_suffix)[:16]          # SH: 16자
+    ds.RTPlanLabel = (base_label + label_suffix)[:16]          # SH: 16 characters
     ds.RTPlanName = (str(getattr(ds, "RTPlanName", base_label)) + label_suffix)[:64]
     ds.RTPlanDescription = description[:64]
     ds.SeriesDescription = description[:64]
@@ -401,7 +401,7 @@ def write_rtplan(
 
 
 def _supports_enforce() -> bool:
-    """pydicom 3.x 의 save_as(enforce_file_format=...) 지원 여부."""
+    """Whether pydicom 3.x save_as(enforce_file_format=...) is supported."""
     import inspect
     try:
         return "enforce_file_format" in inspect.signature(
@@ -413,10 +413,10 @@ def _supports_enforce() -> bool:
 # ---------------------------------------------------------------------------
 def verify_rtplan(out_path: str, expected_times_s,
                   tol_s: float = 1e-6) -> tuple[bool, list[str]]:
-    """저장한 파일을 **다시 읽어** dwell time과 TRAK 정합성을 확인한다.
+    """**Re-read** the saved file and check the consistency of dwell times and TRAK.
 
-    쓰기 코드만 검증하는 게 아니라, DICOM 왕복(DS 문자열 변환 포함)에서
-    값이 살아남는지 본다.
+    This verifies not only the writing code but also whether the values survive
+    the DICOM round trip (including DS string conversion).
     """
     from .dicom_loader import load_plan
     msgs: list[str] = []
@@ -450,7 +450,7 @@ def verify_rtplan(out_path: str, expected_times_s,
     else:
         msgs.append("ApprovalStatus = UNAPPROVED  OK")
 
-    # 가중치 단조성
+    # weight monotonicity
     for setup in ds.ApplicationSetupSequence:
         for ch in setup.ChannelSequence:
             w = [float(cp.CumulativeTimeWeight) for cp in ch.BrachyControlPointSequence]
@@ -471,7 +471,7 @@ def verify_rtplan(out_path: str, expected_times_s,
 
 
 def dose_change_from_quantization(ctx, t_raw, t_quantized) -> dict[str, float]:
-    """양자화로 인한 구조물 지표 변화 [Gy]. (보고용)"""
+    """Change in structure metrics due to quantization [Gy]. (for reporting)"""
     a = ctx.evaluate(np.asarray(t_raw, dtype=float))
     b = ctx.evaluate(np.asarray(t_quantized, dtype=float))
     out: dict[str, float] = {}

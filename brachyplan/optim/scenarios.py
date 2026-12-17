@@ -1,18 +1,18 @@
-"""플래너 선택용 다중 시나리오 — 같은 기하, 다른 목적함수 설정.
+"""Multiple scenarios for the planner to choose from — same geometry, different objective settings.
 
-왜 필요한가
+Why this is needed
 -----------
-"최적 plan" 하나를 내놓으면 플래너는 그것이 Pareto 곡선의 어느 점인지 알 수
-없다. 표적 커버리지와 OAR 절감은 서로 맞바꾸는 관계이므로, 곡선 위의 대표
-점 몇 개를 **결정론적으로** 계산해 나란히 보여주고 플래너가 고르게 한다.
+If a single "optimal plan" is presented, the planner cannot tell which point on the Pareto
+curve it is. Target coverage and OAR sparing trade off against each other, so a few representative
+points on the curve are computed **deterministically** and shown side by side for the planner to choose.
 
-시나리오 (전부 dwell 위치는 원본 그대로, 시간만 다름)
-  S1 임상 동등   : 표적 D90을 임상 plan과 같게 맞춘 뒤 OAR 최소화 (iso-target)
-  S2 프로토콜 최소: 표적 D90을 필수 하한(limit)에 맞춘 뒤 OAR 최대 절감
-  S3 표적 우선   : 모든 OAR 필수 상한을 지키는 범위에서 표적 D90 최대
-  S5 에이전트    : LLM 루프의 best plan (이 모듈 밖에서 만들어 `Scenario`로 감쌈)
+Scenarios (all keep the original dwell positions; only the times differ)
+  S1 Clinical equivalent : match target D90 to the clinical plan, then minimize OAR dose (iso-target)
+  S2 Protocol minimum    : match target D90 to the mandatory lower bound (limit), then maximize OAR sparing
+  S3 Target first        : maximize target D90 while keeping every mandatory OAR upper bound
+  S5 Agent               : best plan of the LLM loop (built outside this module and wrapped in a `Scenario`)
 
-S1~S3는 LLM 없이 이분법 탐색만 쓰므로 같은 입력이면 항상 같은 결과가 나온다.
+S1-S3 use only bisection search without an LLM, so the same input always gives the same result.
 """
 
 from __future__ import annotations
@@ -109,9 +109,9 @@ def _finish(ctx, goals, key, desc, t, notes, source="deterministic") -> Scenario
 # ---------------------------------------------------------------------------
 def scenario_s1(ctx, goals, target="HR_CTV", secondary="IR_CTV",
                 t_max=200.0, lam_smooth=0.05) -> Scenario | None:
-    """S1 임상 동등 — 표적 D90을 임상 plan에 맞추고 OAR 최소화.
+    """S1 clinical equivalent — match target D90 to the clinical plan and minimize OAR dose.
 
-    임상 dwell time이 없거나 전부 0이면(신환 템플릿 plan) 의미가 없으므로 None.
+    None if there are no clinical dwell times or they are all 0 (template plan for a new patient), since it is meaningless then.
     """
     from .pipeline import iso_target_match
     t_clin = ctx.clinical_t
@@ -136,7 +136,7 @@ def scenario_s1(ctx, goals, target="HR_CTV", secondary="IR_CTV",
 
 def scenario_s2(ctx, goals, target="HR_CTV", secondary="IR_CTV",
                 t_max=200.0, lam_smooth=0.05) -> Scenario | None:
-    """S2 프로토콜 최소 — 표적 D90을 필수 하한에 맞추고 OAR 최대 절감."""
+    """S2 protocol minimum — match target D90 to the mandatory lower bound and maximize OAR sparing."""
     from .pipeline import iso_target_match
     hm = _hard_min(goals, target)
     if hm is None:
@@ -157,11 +157,11 @@ def scenario_s2(ctx, goals, target="HR_CTV", secondary="IR_CTV",
 def scenario_s3(ctx, goals, target="HR_CTV", secondary="IR_CTV",
                 t_max=200.0, lam_smooth=0.05, w_lo=1e-4, w_hi=1e5,
                 ceiling_factor=1.5, max_iter=40) -> Scenario | None:
-    """S3 표적 우선 — OAR 필수 상한을 전부 지키는 범위에서 표적 D90 최대.
+    """S3 target first — maximize target D90 while keeping every mandatory OAR upper bound.
 
-    표적 dose_min을 planning aim의 ceiling_factor배로 올려 두고, 표적 가중치를
-    로그 이분법으로 키운다. 가중치가 클수록 D90은 단조 증가하고 OAR 선량도
-    따라 오르므로, "모든 필수 상한을 만족하는 가장 큰 가중치"를 찾는다.
+    The target dose_min is raised to ceiling_factor times the planning aim, and the target weight
+    is increased by logarithmic bisection. A larger weight monotonically increases D90 and the OAR
+    doses rise with it, so "the largest weight that satisfies every mandatory upper bound" is sought.
     """
     hard_max = _hard_max_names(goals)
     if not hard_max:
@@ -210,7 +210,7 @@ def scenario_s3(ctx, goals, target="HR_CTV", secondary="IR_CTV",
 
 
 def wrap_agent(ctx, goals, t, source: str, notes=()) -> Scenario:
-    """에이전트 best plan을 S5 시나리오로 감싼다."""
+    """Wrap the agent's best plan as the S5 scenario."""
     desc = ("LLM이 목적함수 가중치를 반복 조정해 얻은 best plan"
             if source == "llm" else "내장 휴리스틱이 가중치를 조정해 얻은 best plan")
     return _finish(ctx, goals, "S5", desc, t, notes, source=source)
@@ -219,7 +219,7 @@ def wrap_agent(ctx, goals, t, source: str, notes=()) -> Scenario:
 def build_scenarios(ctx, goals, target="HR_CTV", secondary="IR_CTV",
                     t_max=200.0, lam_smooth=0.05,
                     include_clinical=True) -> list[Scenario]:
-    """S1~S3를 계산한다 (S5는 호출자가 wrap_agent로 추가)."""
+    """Compute S1-S3 (S5 is added by the caller with wrap_agent)."""
     kw = dict(target=target, secondary=secondary, t_max=t_max, lam_smooth=lam_smooth)
     out = []
     if include_clinical:
@@ -234,7 +234,7 @@ def build_scenarios(ctx, goals, target="HR_CTV", secondary="IR_CTV",
 
 
 def check_order(scenarios: list[Scenario], target="HR_CTV", tol=0.02) -> list[str]:
-    """S2 ≤ S1 ≤ S3 (표적 D90) 순서가 깨지면 경고 문자열을 돌려준다."""
+    """Return a warning string if the order S2 ≤ S1 ≤ S3 (target D90) is broken."""
     by = {s.key: s for s in scenarios}
     d = {k: float(by[k].metrics[target]["D90_Gy"]) for k in by
          if target in by[k].metrics and "D90_Gy" in by[k].metrics[target]}

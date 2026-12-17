@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""BT fraction 계획 조정 (연구 5단계) — 규칙 / text LLM / VLM 비교.
+"""BT fraction plan adjustment (research stage 5) — comparison of rule / text LLM / VLM.
 
     python run_plan.py --case data/SYN001 --fraction 2 --arm rule
     python run_plan.py --case data/SYN001 --fraction 2 --arm vlm --model qwen/qwen3.8-27b
-    python run_plan.py --case data/SYN001 --fraction 2 --arm all       # 세 arm 비교
+    python run_plan.py --case data/SYN001 --fraction 2 --arm all       # compare the three arms
 
-세 arm은 목표·최적화기·안전장치가 같고, 최적화 조건을 정하는 주체만 다르다.
-조정안은 가드를 통과해야만 '제시(proposed)' 상태가 된다. 통과하지 못하면 초기안만 남는다.
-결과: output/<case>/fx<k>_<arm>.json, 그림, (--export 시) UNAPPROVED RTPLAN.
+The three arms share the same goals, optimizer and safeguards; only who sets the optimization conditions differs.
+An adjusted plan reaches the 'proposed' state only if it passes the guard. If it does not pass, only the initial plan remains.
+Output: output/<case>/fx<k>_<arm>.json, figures, and (with --export) an UNAPPROVED RTPLAN.
 """
 
 from __future__ import annotations
@@ -130,9 +130,9 @@ def main() -> int:
                 rep = write_rtplan(src, str(dst), o.proposed_t,
                                    description="ebrtbt adjusted (RESEARCH, NOT FOR TREATMENT)")
                 print(f"[export] {dst}  ({rep})")
-                # 저장한 파일을 다시 읽어 확인한다 (웹 화면의 확정과 같은 검사). 어긋나면 파일을 남기지 않는다
+                # Re-read the saved file to check it (same check as confirmation in the web UI). If it does not match, the file is not kept
                 from ebrtbt import safety
-                res = float(getattr(rep, "time_resolution_s", 0) or 0)      # 파일에는 이 단위로 반올림돼 들어간다
+                res = float(getattr(rep, "time_resolution_s", 0) or 0)      # values are rounded to this unit in the file
                 expected = [round(float(v) / res) * res for v in o.proposed_t] if res > 0 else o.proposed_t
                 rb = safety.readback(src, str(dst), expected)
                 for m in rb["messages"]:

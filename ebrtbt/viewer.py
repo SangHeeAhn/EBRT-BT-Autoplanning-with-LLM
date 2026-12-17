@@ -1,17 +1,17 @@
-"""웹 뷰어용 볼륨 — 영상, 선량 성분, 구조물 마스크를 한 격자에 맞춰 만든다.
+"""Volumes for the web viewer — builds the image, dose components and structure masks on one common grid.
 
-두 가지 보기
-  bt   : BT CT(또는 MR) 좌표. 이번 fraction 선량, 정합으로 옮긴 EBRT EQD2,
-         옮길 수 있는 완료 fraction EQD2. 브라우저가 이를 합쳐
-             예측 총 EQD2 = EBRT + 완료 BT + 배수 x EQD2(이번 fraction 선량)
-         을 그린다.
-  ebrt : EBRT CT 좌표. EBRT 물리선량과 EQD2.
+Two views
+  bt   : BT CT (or MR) coordinates. This fraction's dose, the EBRT EQD2 moved by registration,
+         and the EQD2 of completed fractions that can be moved. The browser combines these into
+             predicted total EQD2 = EBRT + completed BT + multiplier x EQD2(this fraction's dose)
+         and draws it.
+  ebrt : EBRT CT coordinates. EBRT physical dose and EQD2.
 
-격자는 통상적인 axial 방향(화면 왼쪽 = 환자 오른쪽, 위 = 앞)으로 잡는다. BT 구조물이
-기울어진 평면에 그려진 경우에도 그 평면에 맞춘다.
+The grid follows the conventional axial orientation (screen left = patient right, up = anterior). When the BT
+structures were drawn on tilted planes, it is aligned to those planes as well.
 
-숫자 배열은 uint16으로 양자화해 보낸다 (값 = 정수 x scale). 화면 표시용이며,
-판정에 쓰는 지표는 가드가 원래 정밀도로 계산한다.
+Numeric arrays are sent quantized to uint16 (value = integer x scale). They are for display only;
+the metrics used for the verdict are computed by the guard at the original precision.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from .accumulate import prescription_eqd2
 from .case import Session, scan_dicom
 from .eqd2 import eqd2_single
 
-BT_DOSE_CAP = 60.0          # 이번 fraction 물리선량 표시 상한 [Gy] (선원 근처는 수백 Gy)
+BT_DOSE_CAP = 60.0          # display cap for this fraction's physical dose [Gy] (hundreds of Gy near the source)
 EQD2_CAP = 400.0
 ORDER = ["HR_CTV", "IR_CTV", "GTV", "Bladder", "Rectum", "Sigmoid", "Bowel", "Urethra", "Anus"]
 COLORS = {"HR_CTV": "#ff4d4d", "IR_CTV": "#ff9f1a", "GTV": "#c0392b", "Bladder": "#f4d03f",
@@ -40,7 +40,7 @@ PALETTE = ["#5dade2", "#f1948a", "#82e0aa", "#f8c471", "#bb8fce", "#76d7c4", "#f
 
 # ---------------------------------------------------------------------------
 class ImageVolume:
-    """CT/MR 시리즈. 임의 방향(oblique)의 슬라이스를 지원한다."""
+    """CT/MR series. Supports slices of arbitrary (oblique) orientation."""
 
     def __init__(self, paths: list[str]):
         heads = []
@@ -56,7 +56,7 @@ class ImageVolume:
         self.origin = np.asarray(heads[0][0].ImagePositionPatient, dtype=float)
         self.pos = np.array([float(np.dot(np.asarray(h[0].ImagePositionPatient, float)
                                           - self.origin, self.normal)) for h in heads])
-        px = np.asarray(first.PixelSpacing, dtype=float)          # [행 간격(y), 열 간격(x)]
+        px = np.asarray(first.PixelSpacing, dtype=float)          # [row spacing (y), column spacing (x)]
         self.dx, self.dy = float(px[1]), float(px[0])
         self.modality = str(first.Modality)
         vol = np.empty((len(heads), int(first.Rows), int(first.Columns)), dtype=np.float32)
@@ -86,13 +86,13 @@ def _quant(a: np.ndarray, cap: float) -> tuple[np.ndarray, float]:
     return np.round(np.clip(a, 0.0, cap) / scale).astype("<u2"), scale
 
 
-DISPLAY_MARGIN_MM = 40.0        # BT 화면: 선량 격자 바깥으로 더 보여 주는 여백
-IMAGE_PIXEL_MM = 1.0            # 영상은 선량 격자보다 촘촘하게 (단면 안에서만) 옮긴다
+DISPLAY_MARGIN_MM = 40.0        # BT view: margin shown beyond the dose grid
+IMAGE_PIXEL_MM = 1.0            # the image is resampled finer than the dose grid (in-plane only)
 IMAGE_MAX_VOXELS = 20_000_000
 
 
 def fine_factor(grid: DoseGrid) -> int:
-    """영상용 단면 내 배율. 선량 격자 한 칸을 f x f 화소로 나눈다."""
+    """In-plane scale factor for the image. One dose-grid cell is split into f x f pixels."""
     nz, ny, nx = grid.shape
     f = max(1, int(round(float(np.min(np.asarray(grid.spacing, float)[:2])) / IMAGE_PIXEL_MM)))
     while f > 1 and nz * ny * nx * f * f > IMAGE_MAX_VOXELS:
@@ -101,7 +101,7 @@ def fine_factor(grid: DoseGrid) -> int:
 
 
 def _fine_slabs(grid: DoseGrid, f: int, slab: int = 6):
-    """(k0, k1, 격자 인덱스 kk/jj/ii, 환자좌표)를 슬라이스 묶음 단위로 낸다. 화소 중심 기준."""
+    """Yield (k0, k1, grid indices kk/jj/ii, patient coordinates) per slice chunk. Pixel-center based."""
     nz, ny, nx = grid.shape
     sp = np.asarray(grid.spacing, float) * np.ones(3)
     o = grid.local_origin()
@@ -115,7 +115,7 @@ def _fine_slabs(grid: DoseGrid, f: int, slab: int = 6):
 
 
 def _fine_volume(grid: DoseGrid, f: int, sample) -> np.ndarray:
-    """sample(인덱스, 환자좌표) -> 값 을 촘촘한 영상 격자 전체에 적용한다."""
+    """Apply sample(indices, patient coordinates) -> values over the whole fine image grid."""
     nz, ny, nx = grid.shape
     out = np.empty((nz, ny * f, nx * f), dtype=np.float32)
     for k0, k1, idx, pts in _fine_slabs(grid, f):
@@ -158,7 +158,7 @@ def _grid_meta(grid: DoseGrid) -> dict:
 
 
 def _conventional_rotation(normal: np.ndarray) -> np.ndarray:
-    """법선이 normal인 평면에서 u = 환자 +x, v = 대략 +y(뒤쪽)인 정규직교 기저."""
+    """Orthonormal basis in the plane with normal `normal`, with u = patient +x and v = roughly +y (posterior)."""
     w = np.asarray(normal, dtype=float)
     w = w / np.linalg.norm(w)
     if w[2] < 0:
@@ -170,10 +170,10 @@ def _conventional_rotation(normal: np.ndarray) -> np.ndarray:
 
 # ---------------------------------------------------------------------------
 def display_rigid(session: Session):
-    """겹쳐 보기에 쓸 강체 변환 (BT -> EBRT). (RigidMapping, 출처 설명) 또는 (None, "").
+    """Rigid transform (BT -> EBRT) to use for the overlay. (RigidMapping, source description) or (None, "").
 
-    변형 정합은 구조물 윤곽만 맞추므로(structure 방식) 윤곽 사이의 조직은 제약 없이 늘어나고,
-    그 변위로 CT를 옮기면 영상이 일그러져 보인다. 눈으로 정합을 확인할 때는 강체 결과를 쓴다.
+    Deformable registration aligns only the structure contours (structure mode), so tissue between contours stretches without constraint,
+    and moving the CT with that displacement makes the image look distorted. Use the rigid result when checking the registration by eye.
     """
     from .mapping import DisplacementFieldMapping, RigidMapping
     m = session.mapping
@@ -187,7 +187,7 @@ def display_rigid(session: Session):
         return RigidMapping(np.asarray(mat, dtype=float)), "강체 정합"
     if not isinstance(m, DisplacementFieldMapping):
         return None, ""
-    # 예전에 저장한 정합에는 행렬이 없다: 변위장에 가장 잘 맞는 강체 변환을 구한다 (Kabsch, 큰 잔차 제외)
+    # registrations saved earlier have no matrix: find the rigid transform that best fits the displacement field (Kabsch, large residuals excluded)
     nz, ny, nx = m.field.shape[:3]
     st = max(1, int(round((nz * ny * nx / 20000.0) ** (1 / 3))))
     K, J, I = np.meshgrid(np.arange(0, nz, st), np.arange(0, ny, st), np.arange(0, nx, st), indexing="ij")
@@ -219,7 +219,7 @@ def bt_display_grid(session: Session, spacing_mm: float = 2.0,
 
 
 def plan_dose(session: Session, grid: DoseGrid, t: np.ndarray) -> np.ndarray:
-    """dwell time -> 표시 격자의 이번 fraction 물리선량 [Gy]."""
+    """dwell time -> this fraction's physical dose [Gy] on the display grid."""
     ctx = session.fraction.ctx
     dwells = [type(d)(position=d.position, time_s=float(ti), axis=d.axis, channel=d.channel)
               for d, ti in zip(ctx.plan.dwells, np.asarray(t, dtype=float))]
@@ -232,7 +232,7 @@ def quantize_bt_dose(dose: np.ndarray) -> tuple[np.ndarray, float]:
 
 def build_bt_view(session: Session, spacing_mm: float = 2.0,
                   margin_mm: float = DISPLAY_MARGIN_MM) -> tuple[dict, dict[str, np.ndarray]]:
-    """BT 좌표 보기. (meta, 배열 dict)를 돌려준다."""
+    """BT-coordinate view. Returns (meta, dict of arrays)."""
     fr, course = session.fraction, session.course
     ctx = fr.ctx
     grid = bt_display_grid(session, spacing_mm, margin_mm)
@@ -253,13 +253,13 @@ def build_bt_view(session: Session, spacing_mm: float = 2.0,
     if session.mapping is not None:
         q = np.vstack([session.mapping.map_points(pts[s:s + 400_000])
                        for s in range(0, len(pts), 400_000)])
-    # 정합 확인용: EBRT CT를 같은 매핑으로 BT 격자에 옮긴다 (BT CT와 겹쳐 본다)
+    # for checking the registration: move the EBRT CT onto the BT grid with the same mapping (overlaid on the BT CT)
     fused_meta: dict = {"present": False}
     if q is not None and session.layout.ebrt_dir is not None:
         try:
             eimgs = scan_dicom(session.layout.ebrt_dir).get("CT") or []
             if eimgs:
-                # 변위장은 매끄러우므로 선량 격자에서 구한 대응점을 보간해 촘촘한 화소에 쓴다
+                # the displacement field is smooth, so correspondences found on the dose grid are interpolated for the fine pixels
                 evol, f = ImageVolume(eimgs), fine_factor(grid)
                 qg = q.reshape(*grid.shape, 3)
 
@@ -275,14 +275,14 @@ def build_bt_view(session: Session, spacing_mm: float = 2.0,
                 fused_meta = {"present": True, "modality": "CT", "factor": f}
                 is_rigid = str((session.registration or {}).get("mode", "")) in ("rigid", "identity", "manual")
                 if rigid is not None and rigid is not session.mapping and not is_rigid:
-                    # 기본 표시는 강체로 옮긴 EBRT CT. 변형 정합으로 옮긴 것은 따로 둔다 (선량은 이쪽을 따른다)
+                    # the default display is the rigidly moved EBRT CT. The deformably moved one is kept separately (the dose follows this one)
                     arrays["ebrt_image"] = to_i2(_fine_volume(grid, f, lambda idx, p: evol.sample(rigid.map_points(p))))
                     arrays["ebrt_image_def"] = deformed
                     fused_meta.update(source=rigid_src, deformable=True)
                 else:
                     arrays["ebrt_image"] = deformed
                     fused_meta.update(source=("수동 정합(강체)" if (session.registration or {}).get("mode") == "manual" else "강체 정합") if is_rigid else session.mapping.describe(), deformable=False)
-        except Exception as e:                     # 겹쳐 보기는 보조 기능 — 실패해도 진행한다
+        except Exception as e:                     # the overlay is an auxiliary feature — proceed even if it fails
             notes.append(f"EBRT CT를 겹쳐 보기용으로 옮기지 못했습니다: {e}")
     if voxel_ebrt:
         for ab in (3, 10):
@@ -337,7 +337,7 @@ def build_bt_view(session: Session, spacing_mm: float = 2.0,
 
 def build_ebrt_view(session: Session, spacing_mm: float = 2.5,
                     max_voxels: int = 2_500_000) -> tuple[dict, dict[str, np.ndarray]] | None:
-    """EBRT 좌표 보기. EBRT 선량이 없으면 None."""
+    """EBRT-coordinate view. None if there is no EBRT dose."""
     if session.ebrt_plan is None or session.layout.ebrt_dir is None:
         return None
     plan = session.ebrt_plan

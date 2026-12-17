@@ -1,12 +1,12 @@
-"""dwell time 변경의 안전 점검과, 내보낸 RTPLAN을 다시 읽어 확인하는 절차.
+"""Safety checks for dwell-time changes, and the procedure that reads back an exported RTPLAN to verify it.
 
-두 가지를 한다.
-  1) change_checks : 초기안 대비 시간 변경이 지나치지 않은지 본다 (선량 판정과 별개).
-     level은 ok / caution / block. block이면 확정할 때 사유를 적어야 한다.
-  2) readback      : 저장한 RTPLAN을 다시 열어, 들어 있는 dwell time이 확정한 값과
-     같은지, 시간·식별자 외의 항목(위치, 선원 세기 등)이 원본과 같은지 확인한다.
+Does two things.
+  1) change_checks : checks that the time changes relative to the initial plan are not excessive (separate from the dose verdict).
+     level is ok / caution / block. With block, a reason must be entered at confirmation.
+  2) readback      : reopens the saved RTPLAN and verifies that the dwell times in it equal the confirmed
+     values and that items other than times and identifiers (positions, source strength, etc.) equal the original.
 
-기준값은 config의 "safety" 절. 기관 기준에 맞춰 바꿔 쓴다.
+The thresholds are in the "safety" section of the config. Change them to match institutional criteria.
 """
 
 from __future__ import annotations
@@ -20,16 +20,16 @@ DEFAULTS = {
     "total_time_change_caution_pct": 20.0,
     "total_time_change_block_pct": 50.0,
     "channel_time_change_caution_pct": 50.0,
-    "dwell_change_caution_factor": 3.0,      # 한 위치가 초기안의 몇 배(또는 1/몇) 이상 바뀌면 주의
-    "dwell_change_min_abs_s": 5.0,           # 위 배율 검사를 적용할 최소 변화량
-    "dwell_max_caution_factor": 2.0,         # 가장 긴 dwell이 초기안 최댓값의 몇 배를 넘으면 주의
+    "dwell_change_caution_factor": 3.0,      # caution if one position changes by this factor (or 1/factor) or more relative to the initial plan
+    "dwell_change_min_abs_s": 5.0,           # minimum change for the factor check above to apply
+    "dwell_max_caution_factor": 2.0,         # caution if the longest dwell exceeds this multiple of the initial plan's maximum
     "dwell_max_block_factor": 4.0,
-    "dwell_max_block_s": None,               # 절대 상한 [s]. null이면 검사하지 않는다
-    "short_dwell_caution_s": 0.3,            # 0은 아니지만 이보다 짧은 dwell
-    "new_active_caution_count": 1,           # 초기안에서 0이던 위치가 켜진 개수
+    "dwell_max_block_s": None,               # absolute upper bound [s]. Not checked when null
+    "short_dwell_caution_s": 0.3,            # dwells that are non-zero but shorter than this
+    "new_active_caution_count": 1,           # number of positions that were 0 in the initial plan and are switched on
 }
 
-# 내보낼 때 바뀌어도 되는 항목. 이 밖의 차이가 있으면 파일을 내보내지 않는다.
+# Items allowed to change on export. If anything else differs, the file is not exported.
 ALLOWED_CHANGES = {
     "CumulativeTimeWeight", "ChannelTotalTime", "FinalCumulativeTimeWeight",
     "TotalReferenceAirKerma", "SOPInstanceUID", "SeriesInstanceUID",
@@ -54,7 +54,7 @@ def quantize(t, resolution_s: float) -> np.ndarray:
 
 
 def change_checks(t, t0, channel_of, cfg) -> dict:
-    """초기안 t0에서 t로 바꿀 때의 점검 결과."""
+    """Check results for changing from the initial plan t0 to t."""
     s = settings(cfg)
     t = np.asarray(t, dtype=float)
     t0 = np.asarray(t0, dtype=float)
@@ -73,13 +73,13 @@ def change_checks(t, t0, channel_of, cfg) -> dict:
     tot0, tot = float(t0.sum()), float(tq.sum())
     chg = 100.0 * (tot - tot0) / tot0 if tot0 > 0 else 0.0
 
-    # 1) 총 시간 (= TRAK) 변화
+    # 1) Change in total time (= TRAK)
     lvl = ("block" if abs(chg) > s["total_time_change_block_pct"]
            else "caution" if abs(chg) > s["total_time_change_caution_pct"] else "ok")
     add("total_time", lvl, f"총 시간 {tot0:.1f} → {tot:.1f} s ({chg:+.1f} %). "
         f"주의 ±{s['total_time_change_caution_pct']:g} %, 차단 ±{s['total_time_change_block_pct']:g} %.")
 
-    # 2) 카테터별 시간 변화
+    # 2) Time change per catheter
     big = []
     for c in sorted(set(ch.tolist())):
         a, b = float(t0[ch == c].sum()), float(tq[ch == c].sum())
@@ -93,7 +93,7 @@ def change_checks(t, t0, channel_of, cfg) -> dict:
         ("카테터별 시간이 크게 바뀜: " + "; ".join(big)) if big
         else f"카테터별 시간 변화가 모두 ±{s['channel_time_change_caution_pct']:g} % 이내.")
 
-    # 3) 한 위치의 큰 변화
+    # 3) Large change at a single position
     f, m = s["dwell_change_caution_factor"], s["dwell_change_min_abs_s"]
     d = tq - t0
     idx = [i for i in range(len(tq)) if abs(d[i]) >= m and t0[i] > 0
@@ -102,7 +102,7 @@ def change_checks(t, t0, channel_of, cfg) -> dict:
         (f"초기안의 {f:g}배 이상 또는 1/{f:g} 이하로 바뀐 위치 {len(idx)}개.") if idx
         else f"한 위치가 {f:g}배 이상(또는 1/{f:g} 이하)으로 바뀐 곳 없음.", idx)
 
-    # 4) 가장 긴 dwell
+    # 4) Longest dwell
     mx0, mx = float(t0.max()) if len(t0) else 0.0, float(tq.max()) if len(tq) else 0.0
     lvl = "ok"
     if mx0 > 0 and mx > s["dwell_max_block_factor"] * mx0:
@@ -115,7 +115,7 @@ def change_checks(t, t0, channel_of, cfg) -> dict:
         + (f" (초기안 최댓값의 {mx / mx0:.1f}배)." if mx0 > 0 else "."),
         [int(np.argmax(tq))] if lvl != "ok" else [])
 
-    # 5) 새로 켜진 위치, 꺼진 위치, 아주 짧은 dwell
+    # 5) Newly activated positions, deactivated positions, very short dwells
     on = [i for i in range(len(tq)) if t0[i] == 0 and tq[i] > 0]
     off = [i for i in range(len(tq)) if t0[i] > 0 and tq[i] == 0]
     add("activated", "caution" if len(on) >= s["new_active_caution_count"] else "ok",
@@ -125,7 +125,7 @@ def change_checks(t, t0, channel_of, cfg) -> dict:
         (f"{s['short_dwell_caution_s']:g} s보다 짧은 dwell {len(short)}개. 조사기가 그대로 수행하는지 확인하십시오.")
         if short else f"{s['short_dwell_caution_s']:g} s보다 짧은 dwell 없음.", short)
 
-    # 6) 반올림
+    # 6) Rounding
     shift = float(np.max(np.abs(tq - t))) if len(t) else 0.0
     add("rounding", "ok", f"저장할 때 {s['time_resolution_s']:g} s 단위로 반올림합니다 (최대 {shift:.3f} s 차이).")
 
@@ -153,7 +153,7 @@ def _walk(ds, path=""):
 
 
 def tag_differences(src_path: str, out_path: str) -> list[str]:
-    """두 RTPLAN에서 값이 다른 항목 중, 바뀌어도 되는 목록에 없는 것의 경로."""
+    """Paths of the items whose values differ between two RTPLANs and that are not in the allowed-to-change list."""
     import pydicom
     a = dict((p, (n, v)) for p, n, v in _walk(pydicom.dcmread(src_path)))
     b = dict((p, (n, v)) for p, n, v in _walk(pydicom.dcmread(out_path)))
@@ -170,9 +170,9 @@ def tag_differences(src_path: str, out_path: str) -> list[str]:
 
 
 def file_times(path: str) -> tuple[list[float], list[dict]]:
-    """RTPLAN에서 dwell time [s]과 위치 정보를 직접 계산한다 (쓰기 코드와 독립).
+    """Compute the dwell times [s] and position information directly from the RTPLAN (independent of the writing code).
 
-    시간 = ChannelTotalTime x (가중치 차이) / FinalCumulativeTimeWeight
+    time = ChannelTotalTime x (weight difference) / FinalCumulativeTimeWeight
     """
     import pydicom
     ds = pydicom.dcmread(path)
@@ -192,7 +192,7 @@ def file_times(path: str) -> tuple[list[float], list[dict]]:
 
 
 def readback(src_path: str, out_path: str, expected_s, tol_s: float = 0.005) -> dict:
-    """저장한 파일을 다시 읽어 확인한다. ok가 False면 그 파일을 쓰면 안 된다."""
+    """Read the saved file back and verify it. If ok is False, the file must not be used."""
     import pydicom
     exp = np.asarray(expected_s, dtype=float)
     got, _ = file_times(out_path)

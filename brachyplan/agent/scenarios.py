@@ -1,21 +1,21 @@
-"""플래너가 고를 수 있는 plan 시나리오 생성.
+"""Generation of plan scenarios the planner can choose from.
 
-왜 시나리오인가
+Why scenarios
 ---------------
-최적 plan은 하나가 아니다. 표적 커버리지와 OAR 선량은 Pareto 관계라서
-"어디까지 표적을 올리고 어디서 OAR을 지킬지"는 임상 판단이다. 도구가 한 점을
-고르는 대신 **같은 kernel·같은 구조물 위에서 목적함수 설정만 다른** plan
-몇 개를 만들고, 플래너가 선택한다. 기하(dwell 위치)는 모든 시나리오에서
-동일하다 — TPS가 재구성한 것을 그대로 쓴다.
+There is no single optimal plan. Target coverage and OAR dose are in a Pareto relationship, so
+"how far to raise the target and where to protect the OARs" is a clinical judgment. Instead of the tool
+picking one point, it builds a few plans that **differ only in objective settings on the same kernel and
+structures**, and the planner chooses. The geometry (dwell positions) is identical across all
+scenarios — what the TPS reconstructed is used as is.
 
-시나리오 (S1~S3은 결정론적, LLM 없음)
-  S1  임상 동등     표적 D90을 임상 plan과 같게 맞추고 OAR 최소화 (iso-target)
-  S2  프로토콜 최소 표적 D90을 필수 하한(EMBRACE-II limit)에 맞추고 OAR 최대 절감
-  S3  표적 우선     OAR 필수 상한을 모두 지키는 범위에서 표적 D90 최대
-  S5  에이전트      LLM(또는 휴리스틱) 루프의 best plan — run_phase3.py가 붙인다
+Scenarios (S1-S3 are deterministic, no LLM)
+  S1  Clinical equivalent  match target D90 to the clinical plan and minimize OARs (iso-target)
+  S2  Protocol minimum     match target D90 to the mandatory lower bound (EMBRACE-II limit) and spare OARs maximally
+  S3  Target priority      maximize target D90 while keeping every mandatory OAR upper bound
+  S5  Agent                best plan of the LLM (or heuristic) loop — attached by run_phase3.py
 
-S1은 임상 plan의 dwell time이 실제 값일 때만 의미가 있다. 신환처럼 시간이
-임의값이면 include_clinical=False 로 생략한다.
+S1 is meaningful only when the clinical plan's dwell times are real values. If the times are
+arbitrary, as for a new patient, omit it with include_clinical=False.
 """
 
 from __future__ import annotations
@@ -126,13 +126,13 @@ def scenario_iso_target(ctx: PlanContext, goals: list[Goal], target: str,
                         secondary: str | None, d90_gy: float,
                         t_max: float, lam_smooth: float,
                         key: str, name: str, description: str) -> Scenario:
-    """표적 D90을 지정값에 맞춘 뒤 OAR 가중치를 최대로 올린 plan.
+    """Plan with target D90 matched to the given value and the OAR weight then raised to the maximum.
 
-    1차: OAR 상한 = 목표에서 유도한 값 (run_phase2/3과 같은 설정). OAR이 상한
-         근처에 있으면 가중치를 올릴수록 D90이 내려가 이분법이 성립한다.
-    2차: OAR이 상한보다 한참 아래면 가중치를 올려도 D90이 안 내려간다
-         (벌점이 0이므로). 이때는 OAR dose_max = 0 — "OAR 평균선량 최소화" —
-         으로 바꿔 다시 맞춘다. note에 어느 경로였는지 남긴다.
+    Pass 1: OAR upper bound = value derived from the goals (same setup as run_phase2/3). If the OARs are
+         near the bound, raising the weight lowers D90 and bisection works.
+    Pass 2: If the OARs are far below the bound, raising the weight does not lower D90
+         (because the penalty is 0). In that case switch to OAR dose_max = 0 — "minimize OAR mean dose" —
+         and fit again. The note records which path was taken.
     """
     objs = _base_objectives(ctx, goals, target, secondary)
     for o in objs:
@@ -170,13 +170,13 @@ def scenario_target_max(ctx: PlanContext, goals: list[Goal], target: str,
                         t_max: float, lam_smooth: float,
                         w_lo: float = 1e-2, w_hi: float = 1e5,
                         max_iter: int = 30) -> Scenario:
-    """OAR 필수 상한을 모두 지키는 범위에서 표적 D90을 최대로.
+    """Maximize target D90 while keeping every mandatory OAR upper bound.
 
-    표적 dose_min을 하한의 2배로 높게 두어 under-penalty가 계속 표적을
-    밀어 올리게 하고, 표적 가중치를 로그 이분법으로 키운다. 가중치가 클수록
-    D90은 오르고 OAR은 상한을 넘기 시작한다. **필수 상한을 전부 지키는 가장
-    큰 가중치**를 채택한다. 판정은 hard 목표만, 목적함수에는 soft 상한도 넣어
-    limit이 없는 장기(Urethra 등)가 무시되지 않게 한다.
+    The target dose_min is set high, at 2x the lower bound, so the under-penalty keeps pushing the
+    target up, and the target weight is grown by log-scale bisection. The larger the weight, the more
+    D90 rises and the OARs start exceeding their bounds. **The largest weight that keeps every mandatory
+    upper bound** is adopted. The verdict uses hard goals only; the objective also includes soft upper bounds
+    so that organs without a limit (Urethra etc.) are not ignored.
     """
     objs = _base_objectives(ctx, goals, target, secondary)
     for o in objs:
@@ -224,7 +224,7 @@ def build_scenarios(ctx: PlanContext, goals: list[Goal], target: str,
                     secondary: str | None, t_max: float, lam_smooth: float,
                     clinical: dict | None = None,
                     include_clinical: bool = True) -> list[Scenario]:
-    """S1·S2·S3를 만든다. S5는 호출자가 scenario_from_agent()로 붙인다."""
+    """Build S1, S2 and S3. The caller attaches S5 with scenario_from_agent()."""
     out: list[Scenario] = []
     floor = _hard_floor(goals, target)
     if include_clinical and clinical and target in clinical:
@@ -239,7 +239,7 @@ def build_scenarios(ctx: PlanContext, goals: list[Goal], target: str,
         s3 = scenario_target_max(ctx, goals, target, secondary, floor,
                                  t_max, lam_smooth)
         s3.description = DESCRIPTIONS["S3"]
-        # 구성상 S3 D90 >= S2 D90 이어야 한다. 이분법이 더 낮은 해를 주면 S2로 대체.
+        # By construction S3 D90 >= S2 D90 must hold. If bisection gives a lower solution, substitute S2.
         if s3.metrics[target]["D90_Gy"] < s2.metrics[target]["D90_Gy"] - 1e-6:
             s3 = Scenario("S3", "표적 우선", DESCRIPTIONS["S3"], s2.t.copy(),
                           s2.metrics, s2.score,
@@ -249,7 +249,7 @@ def build_scenarios(ctx: PlanContext, goals: list[Goal], target: str,
 
 
 def scenario_from_agent(res, used_llm: bool) -> Scenario:
-    """run_agent() 결과를 S5로 포장한다."""
+    """Wrap the run_agent() result as S5."""
     src = "llm" if used_llm else "heuristic"
     return Scenario("S5", "에이전트", DESCRIPTIONS["S5"], np.asarray(res.t, float),
                     res.metrics, res.score, source=src,
@@ -276,7 +276,7 @@ def summary_table(scenarios: list[Scenario], target: str,
 
 
 def template_explanation(scenarios: list[Scenario], target: str) -> str:
-    """LLM 없이 만드는 설명문. 숫자는 전부 계산값에서 온다."""
+    """Explanation text built without an LLM. All numbers come from computed values."""
     by = {s.key: s for s in scenarios}
     parts = []
     for s in scenarios:
@@ -295,7 +295,7 @@ def template_explanation(scenarios: list[Scenario], target: str) -> str:
 
 def explain_scenarios(scenarios: list[Scenario], target: str, client=None,
                       seed: int = 0) -> tuple[str, str]:
-    """(설명문, 출처) — client가 있으면 LLM, 실패하면 템플릿."""
+    """(explanation text, source) — LLM if a client is available, template on failure."""
     fallback = template_explanation(scenarios, target)
     if client is None:
         return fallback, "template"

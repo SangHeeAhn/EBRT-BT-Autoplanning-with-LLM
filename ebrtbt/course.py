@@ -1,7 +1,7 @@
-"""치료 경과 기록 — EBRT 처방과 지금까지 조사한 BT fraction의 지표.
+"""Treatment course record — the EBRT prescription and the metrics of the BT fractions delivered so far.
 
-가드와 예산 계산은 모두 이 기록에서 출발한다.
-    예측 총 EQD2 = EBRT EQD2 + 완료한 BT fraction EQD2 합 + 현재안 EQD2 x 남은 횟수
+The guard and the budget calculation both start from this record.
+    predicted total EQD2 = EBRT EQD2 + sum of completed BT fraction EQD2 + current-plan EQD2 x remaining count
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ class EbrtPhaseRx:
 
 @dataclass
 class EbrtInfo:
-    # **균일 가정에 쓰는 처방** (EMBRACE 표준 합산의 EBRT 항). 림프절 boost나 SIB의
-    # 높은 처방은 여기 넣지 않는다 — 중심부 표적/OAR이 받는 골반 처방만 넣는다.
+    # **Prescription used for the uniform assumption** (the EBRT term of the EMBRACE standard summation). The higher
+    # prescription of a nodal boost or SIB does not go here — only the pelvic prescription received by the central target/OARs.
     phases: list[EbrtPhaseRx] = field(default_factory=list)
-    # 환자별 EBRT DVH 지표 (EQD2 [Gy], 구조물별 α/β 적용). 없으면 처방 균일 가정만 가능.
+    # Per-patient EBRT DVH metrics (EQD2 [Gy], per-structure α/β applied). Without them only the uniform prescription assumption is possible.
     metrics_eqd2: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def describe(self) -> str:
@@ -31,8 +31,8 @@ class EbrtInfo:
 
 @dataclass
 class FractionRecord:
-    index: int                                     # 1부터
-    metrics: dict[str, dict[str, float]]           # 구조물 -> 지표 -> 물리선량 [Gy]
+    index: int                                     # 1-based
+    metrics: dict[str, dict[str, float]]           # structure -> metric -> physical dose [Gy]
     label: str = ""
 
 
@@ -48,7 +48,7 @@ class Course:
 
     @property
     def n_remaining(self) -> int:
-        """현재 계획 중인 fraction을 포함한 남은 횟수 (최소 1)."""
+        """Remaining count including the fraction currently being planned (minimum 1)."""
         return max(self.planned_fractions - self.n_delivered, 1)
 
     @property
@@ -56,7 +56,7 @@ class Course:
         return self.n_delivered + 1
 
     def describe(self) -> str:
-        # 한 계획으로 계획된 횟수를 모두 치료한다 (RTPLAN의 NumberOfFractionsPlanned)
+        # all fractions planned with one plan are delivered (NumberOfFractionsPlanned of the RTPLAN)
         text = f"EBRT {self.ebrt.describe()}, BT 계획 {self.planned_fractions} fx"
         if self.n_delivered:
             text += (f" ({self.n_delivered} fx 완료, 이번 계획으로 남은 {self.n_remaining} fx 치료)")
