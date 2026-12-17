@@ -203,7 +203,7 @@ export function DetailPanel() {
     </section>
 
     {d.initial && <Headline guard={ge || gp || gi} which={ge ? "편집안" : gp ? "조정안" : "초기안"}
-      plan={{ safety: ge ? S.editedGuard?.safety : gp ? d.safety?.proposed : null, tps: d.tps_check, flagged: o?.registration?.flagged,
+      plan={{ safety: ge ? S.editedGuard?.safety : gp ? d.safety?.proposed : null, tps: d.tps_check, flagged: o?.registration?.flagged, regUnreviewed: !!o?.registration?.mode && o.registration.mode !== "identity" && !d.registration_review,
         days: planDays(d.plan_info), ottMax: d.protocol?.ott_max_days, infeasible: !ge && P?.status === "infeasible" }} />}
 
     {d.initial && <Block className="border-primary/45 bg-primary/[0.05]" title="누적 EQD2 검증 (EMBRACE II)" right={<div className="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 text-[0.85rem] text-muted-foreground">
@@ -230,7 +230,7 @@ export function DetailPanel() {
       ]} />
       {t0 && <Fold title="카테터별 시간과 TRAK"><ChannelTable channelOf={o.bt.channel_of} t0={t0} t1={tp} sk={o.bt.air_kerma_strength_U} labels={d.plan_info?.bt?.channels} protocol={d.protocol} /></Fold>}
       {o.registration?.mode && (() => {
-        const used = o.registration.mode === "rigid" ? "rigid" : o.registration.mode === "identity" ? "" : "deformable", want = S.health?.settings?.registration || "rigid"
+        const used = o.registration.mode === "rigid" ? "rigid" : o.registration.mode === "identity" || o.registration.mode === "manual" ? "" : "deformable", want = S.health?.settings?.registration || "rigid"
         return used && used !== want ? <Note tone="info">이 케이스는 {used === "rigid" ? "강체" : "변형"} 정합으로 계산돼 있습니다. 지금 설정({want === "rigid" ? "강체" : "변형"})을 적용하려면 "정합부터 다시 계산"을 누르십시오.</Note> : null
       })()}
       {Object.keys(reg).length > 0 && <Fold title={`정합 품질 (${o.registration?.mode || ""})${(o.registration?.flagged || []).length ? ` · 어긋남 큰 구조물 ${o.registration.flagged.length}개` : ""}`}>

@@ -48,7 +48,7 @@ for _s in (sys.stdout, sys.stderr):
         _s.reconfigure(encoding="utf-8", errors="replace")
 
 from brachyplan.agent.lm_client import LMStudioClient, LMStudioError  # noqa: E402
-from ebrtbt import viewer  # noqa: E402
+from ebrtbt import manual_reg, viewer  # noqa: E402
 from ebrtbt.agent import ARMS, plan_fraction  # noqa: E402
 from ebrtbt.agent.orchestrator import check  # noqa: E402
 from ebrtbt.budget import fraction_goals  # noqa: E402
@@ -118,6 +118,8 @@ class Engine:
         self._protocol: dict | None = None
         self._positions: dict[tuple[str, int], list] = {}
         self._opening: dict[tuple[str, int], threading.Lock] = {}
+        self._regws: tuple | None = None               # 정합 평가 화면용 CT (한 번에 한 케이스만 메모리에 둔다)
+        self._regws_lock = threading.Lock()
         self._clear_stale_states()
         threading.Thread(target=self._worker, daemon=True, name="worker").start()
 
@@ -216,6 +218,7 @@ class Engine:
                 rp_k = self.plan_info(d.name, k).get("bt") or {}     # 이 계획이 맡는 횟수 (NumberOfFractionsPlanned)와 회당 선량
                 fxs.append({"fx": k, "planned": rp_k.get("fractions_planned") or None,
                             "fraction_dose_gy": rp_k.get("fraction_dose_gy"), "stage": st["stage"],
+                            "reg_review": (manual_reg.load_review(self.work(d.name), k) or {}).get("status"),
                             "stage_text": STAGE_TEXT.get(st["stage"], "처리 전"),
                             "updated": st.get("updated", ""), "verdict": st.get("verdict"),
                             "proposed_verdict": st.get("proposed_verdict")})
@@ -466,6 +469,119 @@ class Engine:
         finally:
             st["active"] = False
 
+    # -- 정합 평가 · 수동 정합 -------------------------------------------------
+    def reg_workspace(self, case: str, fx: int) -> "manual_reg.Workspace":
+        with self._regws_lock:
+            if self._regws and self._regws[0] == (case, fx):
+                return self._regws[1]
+            ws = manual_reg.Workspace.open(self.session(case, fx))
+            self._regws = ((case, fx), ws)
+            return ws
+
+    def reg_info(self, case: str, fx: int) -> dict:
+        """정합 평가 화면의 첫 조회: 격자, 자동 정합 품질, 저장된 평가·수동 정합."""
+        ov = read_json(self.f(case, fx, "overview.json"), None)
+        out = {"case": case, "fraction": fx, "ready": ov is not None, "meta": None, "error": None,
+               "label": (ov or {}).get("label", case), "registration": (ov or {}).get("registration") or {},
+               "review": manual_reg.load_review(self.work(case), fx),
+               "busy": (case, fx) in self.busy or self.state(case, fx).get("stage") in ("queued", "preparing", "planning")}
+        if ov is None or out["busy"]:
+            return out
+        if (out["registration"].get("qa") or {}).get("structures") is not None:
+            out["flagged"] = registration_warnings(out["registration"]["qa"], self.cfg())[1]
+        try:
+            out["meta"] = self.reg_workspace(case, fx).meta()
+        except FileNotFoundError as e:
+            out["error"] = str(e)
+        return out
+
+    def reg_metrics(self, case: str, fx: int) -> dict:
+        """지금 계산에 쓰는 정합의 평가 지표 (구조물별 DSC, 평균 표면거리, HD95, 중심 거리, 뼈 겹침).
+
+        수 초가 걸리므로 저장해 두고, 정합이 바뀌면(수동 저장, 다시 정합) 다시 계산한다.
+        """
+        import hashlib
+        self._require_settled(case, fx)
+        s = self.session(case, fx)
+        if s.mapping is None or s.layout.ebrt_dir is None:
+            raise FileNotFoundError("정합 결과가 없습니다.")
+        reg = s.registration or {}
+        rv = manual_reg.load_review(self.work(case), fx) or {}
+        key = hashlib.sha1(json.dumps([reg.get("mode"), reg.get("fingerprint"), (reg.get("manual") or {}).get("time"),
+                                       (rv.get("matrix") if reg.get("mode") == "manual" else None)],
+                                      sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+        path = self.work(case) / "registration" / f"fx{fx}_metrics.json"
+        saved = read_json(path, None)
+        if saved and saved.get("key") == key:
+            return saved
+        from ebrtbt import registration as rg
+        bf = scan_dicom(s.fraction.folder, recursive=False)
+        ef = scan_dicom(s.layout.ebrt_dir)
+        ctx = s.fraction.ctx
+        roi = np.vstack([ctx.grid.points_at(idx) for idx in ctx.voxel_index.values()])
+        out = rg.mapping_qa(bf["CT"], ef["CT"], dict(self.cfg().section("registration")), s.mapping,
+                            (bf["RTSTRUCT"] or [None])[0], (ef["RTSTRUCT"] or [None])[0], roi)
+        qa = reg.get("qa") or {}
+        deformable = reg.get("mode") not in ("rigid", "manual", "identity")       # 강체에는 접힘이 없다
+        out.update(key=key, mode=reg.get("mode"), jacobian=qa.get("jacobian") if deformable else None, created=now(),
+                   holdout=qa.get("holdout") or [], guide=qa.get("guide") or [],
+                   mobile=list((self.cfg().raw.get("registration_qa") or {}).get("mobile_structures") or []))
+        write_json(path, out)
+        return out
+
+    def reg_slices(self, case: str, fx: int, body: dict) -> bytes:
+        ws = self.reg_workspace(case, fx)
+        return ws.slices(manual_reg.clean_params(body.get("params")),
+                         int(body.get("k", 0)), int(body.get("j", 0)), int(body.get("i", 0)))
+
+    def reg_save(self, case: str, fx: int, body: dict) -> dict:
+        """정합 평가 결과 저장. approve = 자동 결과 승인, manual = 수동 정합 저장, reset = 평가 기록 지우기.
+
+        계산에 쓰는 정합이 바뀌면(수동 저장, 수동 -> 자동) EQD2 누적부터 다시 계산한다.
+        """
+        self._require_settled(case, fx)
+        action = body.get("action")
+        work, path = self.work(case), manual_reg.manual_path(self.work(case), fx)
+        before = manual_reg.load_review(work, fx) or {}
+        then_plan = bool(body.get("then_plan", self.settings.get("auto_plan", True)))
+        recompute = False
+        if action == "reset":
+            path.unlink(missing_ok=True)
+            recompute = before.get("status") == "manual"
+            self.log(case, fx, "정합 평가 기록을 지웠습니다" + (" (자동 정합으로 되돌림)" if recompute else ""))
+        else:
+            reviewer = str(body.get("reviewer", "")).strip()[:60]
+            if not reviewer:
+                raise ValueError("확인자 이름을 입력하십시오.")
+            comment = str(body.get("comment", "")).strip()[:500]
+            ws = self.reg_workspace(case, fx)
+            if action == "approve":
+                write_json(path, {"status": "approved", "reviewer": reviewer, "comment": comment, "time": now(),
+                                  "inputs": ws.inputs})
+                recompute = before.get("status") == "manual"
+                self.log(case, fx, f"정합 평가: 자동 정합 승인 ({reviewer})")
+            elif action == "manual":
+                params = manual_reg.clean_params(body.get("params"))
+                if manual_reg.is_zero(params):
+                    raise ValueError("이동·회전이 모두 0입니다. 자동 결과를 그대로 쓰려면 '자동 정합 승인'을 누르십시오.")
+                from ebrtbt import registration as reg
+                s = self.session(case, fx)
+                bf = scan_dicom(s.fraction.folder, recursive=False)
+                ef = scan_dicom(s.layout.ebrt_dir)
+                ctx = s.fraction.ctx
+                roi = np.vstack([ctx.grid.points_at(idx) for idx in ctx.voxel_index.values()])
+                qa = reg.rigid_qa(bf["CT"], ef["CT"], dict(self.cfg().section("registration")), ws.matrix(params),
+                                  (bf["RTSTRUCT"] or [None])[0], (ef["RTSTRUCT"] or [None])[0], roi)
+                write_json(path, manual_reg.build_review(ws, params, reviewer, comment, now(), qa))
+                recompute = True
+                self.log(case, fx, "정합 평가: 수동 정합 저장 (%s) — 이동 (%.1f, %.1f, %.1f) mm, 회전 (%.1f, %.1f, %.1f) deg"
+                         % (reviewer, *params["t"], *params["r"]))
+            else:
+                raise ValueError("action은 approve, manual, reset 중 하나")
+        if recompute:
+            self.submit("prepare", case, fx, force=False, then_plan=then_plan)
+        return {"ok": True, "recompute": recompute, "review": manual_reg.load_review(work, fx)}
+
     def proposed_t(self, case: str, fx: int):
         plan = read_json(self.f(case, fx, "plan.json"), None)
         if plan and plan.get("proposed"):
@@ -500,6 +616,9 @@ class Engine:
     def _prepare(self, case: str, fx: int, force: bool = False, then_plan: bool | None = None):
         logger = lambda *a, **k: self.log(case, fx, " ".join(str(x) for x in a))  # noqa: E731
         self.set_state(case, fx, stage="preparing", message="DICOM 읽기 · 정합")
+        with self._regws_lock:
+            if self._regws and self._regws[0] == (case, fx):
+                self._regws = None
         with self.lock:
             self.sessions.pop((case, fx), None)
             self._plan_info.pop((case, fx), None)
@@ -677,6 +796,7 @@ class Engine:
              "confirmation": read_json(self.f(case, fx, "confirmation.json"), None),
              "tps_check": read_json(self.f(case, fx, "tps_check.json"), None),
              "plan_info": self.plan_info(case, fx), "protocol": self.protocol(),
+             "registration_review": manual_reg.load_review(self.work(case), fx),
              "views": {w: (self.work(case) / "web" / f"fx{fx}_{w}.json").is_file()
                        for w in ("bt", "ebrt")}}
         d["state"]["stage_text"] = STAGE_TEXT.get(st["stage"], "처리 전")
@@ -947,6 +1067,10 @@ class Handler(BaseHTTPRequestHandler):
                                   "application/octet-stream")
             if rest == ["tps-check"]:
                 return self._json(e.tps_check(case, fx))
+            if rest == ["registration"]:
+                return self._json(e.reg_info(case, fx))
+            if rest == ["registration", "metrics"]:
+                return self._json(e.reg_metrics(case, fx))
             if rest == ["dvh.png"]:
                 name = (params.get("plan") or ["initial"])[0]
                 return self._send(200, e.dvh_image(case, fx, name if name in ("initial", "proposed") else "initial"),
@@ -964,6 +1088,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "없는 경로")
         except FileNotFoundError as ex:
             return self._err(404, str(ex))
+        except RuntimeError as ex:
+            return self._err(409, str(ex))
         except Exception as ex:
             traceback.print_exc()
             return self._err(500, f"{type(ex).__name__}: {ex}")
@@ -1019,6 +1145,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if rest == ["validate"]:
                 return self._json(e.validate(case, fx, body))
+            if rest == ["registration", "slices"]:
+                return self._send(200, e.reg_slices(case, fx, body), "application/octet-stream")
+            if rest == ["registration", "save"]:
+                return self._json(e.reg_save(case, fx, body))
             if rest == ["worksheet"]:
                 return self._json(e.worksheet(case, fx, body))
             if rest == ["dose"]:

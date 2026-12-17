@@ -40,7 +40,7 @@ type Flag = { bad?: boolean; text: string }
  * 수치는 아래 표와 그래프에 있으므로 여기서는 권고와 주의 항목만 짧게 보여 준다.
  * plan: 선량 판정 밖의 주의점 (시간 변경 안전 점검, TPS 선량 검증, 정합, 치료기간, 조정 실패).
  */
-export function Headline({ guard, which, plan }: { guard: any; which: string; plan?: { safety?: any; tps?: any; flagged?: string[]; days?: number | null; ottMax?: number | null; infeasible?: boolean } }) {
+export function Headline({ guard, which, plan }: { guard: any; which: string; plan?: { safety?: any; tps?: any; flagged?: string[]; regUnreviewed?: boolean; days?: number | null; ottMax?: number | null; infeasible?: boolean } }) {
   const rows = evaluated(guard)
   if (!guard || !rows.length) return null
   const names = (list: any[]) => list.map((r) => (r.kind === "min" ? mname(r) : r.structure.replace("_", "-"))).join(", ")
@@ -60,6 +60,7 @@ export function Headline({ guard, which, plan }: { guard: any; which: string; pl
     ...(p.infeasible ? [{ bad: true, text: "조정 실패 · 선택지 확인" }] : []),
     ...((p.safety?.items || []).filter((i: any) => i.level !== "ok").map((i: any) => ({ bad: i.level === "block", text: (SAFETY_SHORT[i.check] || (() => i.check))((i.positions || []).length) }))),
     ...(p.tps?.status === "fail" ? [{ bad: true, text: "TPS 선량과 차이" }] : []),
+    ...(p.regUnreviewed ? [{ text: "정합 미확인 · 정합 평가에서 확인" }] : []),
     ...(p.flagged?.length ? [{ text: `정합 어긋남 · ${p.flagged.join(", ")}` }] : []),
     ...(p.days != null && p.ottMax && p.days > p.ottMax ? [{ text: `치료기간 초과 · ${p.days}일` }] : []),
   ]

@@ -8,6 +8,7 @@ import { DetailPanel } from "@/components/app/DetailPanel"
 import { Sidebar } from "@/components/app/Sidebar"
 import { ViewerPanel } from "@/components/app/ViewerPanel"
 import { NavRail, PAGES, SystemPanel, type Page } from "@/components/app/SystemPanel"
+import { RegistrationPanel } from "@/components/app/RegistrationPanel"
 
 function TopBar() {
   useStore()
@@ -66,7 +67,8 @@ export default function App() {
     {page === "review" && <Sidebar />}
     <div className="flex min-w-0 flex-1 flex-col gap-3">
       <TopBar />
-      {page !== "review" && <SystemPanel page={page} onOpen={() => setPage("review")} />}
+      {page === "reg" && <RegistrationPanel onOpen={(c, fx) => { select(c, fx); setPage("review") }} />}
+      {page !== "review" && page !== "reg" && <SystemPanel page={page} onOpen={() => setPage("review")} />}
       <main hidden={page !== "review"} className={cn("min-h-0 flex-1 gap-3 max-xl:flex-col max-xl:overflow-auto", page === "review" && "flex")}>
         <div className="panel flex min-h-0 min-w-0 flex-1 flex-col"><ViewerPanel /></div>
         <aside className="w-[clamp(32rem,33vw,58rem)] shrink-0 overflow-auto max-xl:w-full max-xl:overflow-visible"><DetailPanel /></aside>

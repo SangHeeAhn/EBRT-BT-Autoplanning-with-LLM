@@ -542,3 +542,87 @@ def register_images(
         }
     return RegistrationResult(mapping=mapping, rigid=rigid, mode=mode, qa=qa,
                               elapsed_s=time.time() - started)
+
+
+
+def surface_distances(a: np.ndarray, b: np.ndarray, spacing_zyx) -> tuple[float, float]:
+    """(평균 표면거리 MDA, 95 백분위 표면거리 HD95) [mm]. 두 윤곽 표면 사이의 대칭 거리."""
+    if not a.any() or not b.any():
+        return float("nan"), float("nan")
+    sa = a & ~binary_erosion(a)
+    sb = b & ~binary_erosion(b)
+    d = np.concatenate([distance_transform_edt(~sb, sampling=spacing_zyx)[sa],
+                        distance_transform_edt(~sa, sampling=spacing_zyx)[sb]])
+    return float(d.mean()), float(np.percentile(d, 95))
+
+
+def mapping_qa(
+    fixed_paths: list[str],
+    moving_paths: list[str],
+    cfg_reg: dict,
+    mapping,
+    fixed_rtstruct: str | None = None,
+    moving_rtstruct: str | None = None,
+    roi_points_mm: np.ndarray | None = None,
+) -> dict:
+    """주어진 매핑(BT -> 상대 CT)의 정합 품질 지표.
+
+    공통 구조물마다 DSC, 평균 표면거리(MDA), HD95, 중심 사이 거리를 구하고, 뼈 겹침 DSC를 함께 낸다.
+    DSC와 MDA는 AAPM TG-132(Brock et al., Med Phys 2017)가 정합 검증에 권하는 지표다.
+    자동 정합과 같은 작업 격자에서 계산하므로 자동·수동 결과를 바로 견줄 수 있다.
+    """
+    if not HAVE_SITK:
+        raise RuntimeError("SimpleITK가 설치되어 있지 않습니다 (pip install SimpleITK).")
+    fixed_full, moving_full = read_ct(fixed_paths), read_ct(moving_paths)
+    sp = float(cfg_reg.get("work_spacing_mm", 3.0))
+    margin = max(float(cfg_reg.get("roi_margin_mm", 40.0)), float(cfg_reg.get("bone_roi_margin_mm", 80.0)))
+    metal_hu = float(cfg_reg.get("metal_hu", 2000))
+    lo = hi = None
+    if roi_points_mm is not None and len(roi_points_mm):
+        lo = np.min(roi_points_mm, axis=0) - margin
+        hi = np.max(roi_points_mm, axis=0) + margin
+    fo, fs, fsize = _work_grid(fixed_full, sp, lo, hi)
+    fixed = _resample_to_grid(fixed_full, fo, fs, fsize)
+    mo, ms, msize = _work_grid(moving_full, sp)
+    moving = _resample_to_grid(moving_full, mo, ms, msize)
+    wanted = sorted(set(cfg_reg.get("guide_structures") or []) | set(cfg_reg.get("holdout_structures") or []))
+    f_masks = _masks_on(fixed, fixed_rtstruct, wanted)
+    m_masks = _masks_on(moving, moving_rtstruct, wanted)
+    common = [n for n in wanted if n in f_masks and n in m_masks and f_masks[n].any() and m_masks[n].any()]
+    f_arr, m_arr = sitk.GetArrayFromImage(fixed), sitk.GetArrayFromImage(moving)
+    metal = binary_dilation(f_arr > metal_hu, iterations=2)
+    _, f_bone = _bone_image(f_arr, fixed, metal_hu, strip_couch=True)
+    _, m_bone = _bone_image(m_arr, moving, metal_hu, strip_couch=True)
+    bone_dsc = bone_mda = None
+    if f_bone.sum() > 200 and m_bone.sum() > 200:
+        wb = _warp_mask(m_bone, moving, fixed, mapping) & ~metal
+        bone_dsc = round(dice(f_bone, wb), 3)
+        bone_mda = round(surface_distances(f_bone, wb, fixed.GetSpacing()[::-1])[0], 2)
+    spacing_zyx = fixed.GetSpacing()[::-1]
+    g = _grid_of(fixed)
+    com = lambda m: g.points_at(np.flatnonzero(m.ravel())).mean(axis=0)   # noqa: E731
+    structures = {}
+    for name in common:
+        w = _warp_mask(m_masks[name], moving, fixed, mapping)
+        mda, h95 = surface_distances(f_masks[name], w, spacing_zyx)
+        structures[name] = {"dsc": round(dice(f_masks[name], w), 3), "mda_mm": round(mda, 2), "hd95_mm": round(h95, 2),
+                            "centroid_mm": round(float(np.linalg.norm(com(f_masks[name]) - com(w))), 2) if w.any() else None}
+    return {"structures": structures, "bone_dsc": bone_dsc, "bone_mda_mm": bone_mda, "work_spacing_mm": sp}
+
+
+def rigid_qa(fixed_paths, moving_paths, cfg_reg: dict, matrix: np.ndarray,
+             fixed_rtstruct: str | None = None, moving_rtstruct: str | None = None,
+             roi_points_mm: np.ndarray | None = None) -> dict:
+    """주어진 강체 변환의 품질을 자동 정합의 QA와 같은 모양으로 돌려준다 (수동 정합을 저장할 때 쓴다)."""
+    from scipy.spatial.transform import Rotation
+    rigid = RigidMapping(np.asarray(matrix, dtype=float))
+    q = mapping_qa(fixed_paths, moving_paths, cfg_reg, rigid, fixed_rtstruct, moving_rtstruct, roi_points_mm)
+    warnings: list[str] = []
+    if q["bone_dsc"] is not None and q["bone_dsc"] < float(cfg_reg.get("bone_dsc_warn", 0.5)):
+        warnings.append(f"수동 정합 후 뼈 겹침 DSC {q['bone_dsc']:.2f} — 뼈 위치를 다시 확인하십시오.")
+    structures = {n: {"role": "manual", "dsc_rigid": v["dsc"], "dsc": v["dsc"], "hd95_rigid_mm": v["hd95_mm"],
+                      "hd95_mm": v["hd95_mm"], "mda_mm": v["mda_mm"], "centroid_mm": v["centroid_mm"]}
+                  for n, v in q["structures"].items()}
+    rot = Rotation.from_matrix(rigid.matrix[:3, :3]).as_euler("xyz", degrees=True)
+    return {"structures": structures, "bone_dsc": q["bone_dsc"], "bone_mda_mm": q["bone_mda_mm"], "warnings": warnings,
+            "rotation_deg": [round(float(v), 2) for v in rot]}

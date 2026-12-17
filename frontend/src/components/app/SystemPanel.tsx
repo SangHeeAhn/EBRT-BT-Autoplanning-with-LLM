@@ -1,14 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useState, type ReactNode } from "react"
-import { Activity, AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, Database, FlaskConical, Info, LayoutDashboard, Play, RefreshCw, ScrollText, Server } from "lucide-react"
+import { Activity, AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, Database, FlaskConical, Info, LayoutDashboard, Layers, Play, RefreshCw, ScrollText, Server } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { S, api, select, useStore } from "@/lib/store"
 import { Check, Field, NativeSelect, Pill, StagePill } from "./common"
 
-export type Page = "review" | "data" | "jobs" | "logs" | "models" | "system"
+export type Page = "review" | "reg" | "data" | "jobs" | "logs" | "models" | "system"
 export const PAGES: { key: Page; label: string; icon: typeof Database }[] = [
   { key: "review", label: "계획 검토", icon: LayoutDashboard },
+  { key: "reg", label: "정합 평가", icon: Layers },
   { key: "data", label: "데이터 관리", icon: Database },
   { key: "jobs", label: "계산 현황", icon: Activity },
   { key: "logs", label: "로그 분석", icon: ScrollText },

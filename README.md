@@ -14,7 +14,7 @@ dwell time 조정안을 만든다. 설계는 `EBRT+Brachy 통합 VLM 모델 연�
 ```
 pip install -r requirements.txt
 python tools/make_synthetic_case.py --out data/SYN001 --boost     # 합성 팬텀 (환자 데이터 아님)
-python -m unittest discover -s tests -t .                         # 234개 (Geneva 케이스가 없으면 9개 건너뜀)
+python -m unittest discover -s tests -t .                         # 241개 (Geneva 케이스가 없으면 9개 건너뜀)
 
 python run_accumulate.py --case data/SYN001 --fraction 2 --figures     # 2단계: 누적 EQD2
 python run_plan.py --case data/SYN001 --fraction 2 --arm rule          # 5단계: 규칙 기반
@@ -62,6 +62,31 @@ python app_server.py --host 0.0.0.0 --token <토큰>   # 내부망의 다른 PC�
 diffeomorphic demons(`registration.deformable_method`, `bspline`으로 되돌릴 수 있음)를 씁니다.
 겹쳐 보는 EBRT CT는 항상 강체로 옮긴 영상이 기본이고, 변형으로 옮긴 영상은 체크박스로 봅니다
 (변형 정합은 윤곽만 맞추므로 그 변위로 CT를 옮기면 영상이 일그러져 보입니다).
+
+### 정합 평가와 수동 정합 (2026-12-17 추가)
+
+왼쪽 메뉴의 "정합 평가". 자동 정합이 끝난 케이스를 골라 BT CT와 EBRT CT를 세 단면에서 겹쳐 본다
+(섞기 · 바둑판 · 색 구분, 연부조직 · 뼈 창).
+
+* **자동 정합 승인**: 확인자 이름과 함께 기록만 남긴다. 계산은 바뀌지 않는다.
+* **수동 정합**: 영상을 끌거나 이동(mm)·회전(도) 값을 넣어 EBRT CT를 맞춘다. 저장하면 그 강체 변환으로 EBRT 선량을
+  다시 옮기고 누적 EQD2부터 다시 계산한다 (기존 조정안은 지워진다). 변형 정합을 골랐더라도 수동 정합이 있으면 강체만 쓴다.
+* **평가 기록 지우기**: 자동 정합으로 되돌린다.
+* 자동 계산은 평가를 기다리지 않는다. 평가하지 않은 케이스는 계획 검토 화면의 요약에 "정합 미확인"으로 표시된다.
+  판정(가드)은 DVH 합산 경로라 정합에 따라 달라지지 않는다.
+* 기록은 `output/<케이스>/registration/fx<k>_manual.json`. 콘솔 실행과 모델 비교도 같은 기록을 따른다.
+  CT 파일이 바뀌면 저장된 수동 정합은 쓰지 않는다.
+* 평가 지표 (`registration.mapping_qa`): 뼈와 공통 구조물의 DSC, 평균 표면거리(MDA), HD95, 중심 거리.
+  허용 수준은 AAPM TG-132(Brock 외, Med Phys 2017)의 DSC 약 0.8 이상, MDA 약 2–3 mm 이내를 표시 기준으로 썼다.
+  표지점 오차(TRE)는 표지점 입력이 없어 계산하지 않는다. 지표는 3 mm 작업 격자에서 계산한다.
+* 구조물 윤곽은 영상에 겹쳐 그리지 않는다 (아직 없음).
+
+### 보조 단면과 구조물 3D (2026-12-17 추가)
+
+* 계획 검토 화면의 영상 왼쪽 아래에 나머지 두 단면이 작은 창으로 보인다. 노란 선이 크게 보는 단면의 위치다.
+  작은 창을 누르면 그 점으로 단면이 옮겨 가고, 제목을 누르면 그 단면을 크게 본다.
+* "3D" 버튼: 구조물 겉면을 3D로 본다 (`frontend/src/components/app/Volume3D.tsx`, 라이브러리 없이 WebGL).
+  2 mm 선량 격자의 마스크로 만들어 계단 모양이 남는다. 위치 관계 확인용이다.
 
 ### TPS 선량 검증 (TG-43)
 
@@ -187,7 +212,7 @@ ebrtbt/
 config/default.json  제약표(EMBRACE II Table 4), 기관 기준, 정합·에이전트·LLM 설정
 run_accumulate.py  run_plan.py  run_vlm_eval.py  mcp_server.py
 tools/make_synthetic_case.py
-tests/               unittest 234개
+tests/               unittest 241개
 ```
 
 ## 설정

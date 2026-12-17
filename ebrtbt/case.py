@@ -413,6 +413,13 @@ def open_session(
     except Exception as e:                       # 정합 실패는 결정 경로를 막지 않는다
         notes.append(f"정합 실패 — voxel 누적을 생략합니다: {e}")
         return sess
+    # 정합 평가 화면에서 저장한 수동 정합이 있으면 자동 결과 대신 쓴다 (강체)
+    from .manual_reg import session_override
+    manual, sess.registration, warn = session_override(work, k, bf, ef, sess.registration)
+    if manual is not None:
+        sess.mapping = manual
+    if warn:
+        notes.append(f"정합: {warn}")
     for line in sess.registration.get("summary", []):
         log("[정합] " + line)
     rq = sess.registration.get("qa", {})

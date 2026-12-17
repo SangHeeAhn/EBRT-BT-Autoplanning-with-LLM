@@ -1,10 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useEffect, useRef, useState } from "react"
-import { Maximize, ZoomIn, ZoomOut } from "lucide-react"
+import { Box, Maximize, ZoomIn, ZoomOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { BUSY, S as Store, emit, fmt, rebuildView, useStore } from "@/lib/store"
-import { EDGE, ISO_COLORS, PLANES, currentRange, jetCss, defaultWindow, draw, layerSpec, layersFor, probe, setSlice, sliceCount, sliceIndex, sliceSpacing } from "@/lib/viewer"
+import { EDGE, ISO_COLORS, PLANES, currentRange, jetCss, defaultWindow, draw, drawMini, layerSpec, layersFor, pickMini, planeAspect, probe, setSlice, sliceCount, sliceIndex, sliceSpacing, type Plane } from "@/lib/viewer"
+import { Volume3D } from "./Volume3D"
 import { Check, Field, NativeSelect, NumInput } from "./common"
 
 const set = (patch: Partial<typeof Store>) => { Object.assign(Store, patch); emit() }
@@ -98,12 +99,33 @@ function DoseBar({ vmin, vmax, base, levels, unit, diff, isoOn, isoOff, dim, onC
   </div>
 }
 
+/** 보조 단면 (작은 창). 크게 보는 단면이 어디를 지나는지 노란 선으로 보여 준다.
+ *  누르면 그 점으로 단면 위치가 옮겨 가고, 제목을 누르면 그 단면을 크게 본다. */
+function MiniPlane({ plane }: { plane: Plane }) {
+  const S = useStore()
+  const cv = useRef<HTMLCanvasElement>(null), down = useRef(false)
+  useEffect(() => { if (cv.current) drawMini(cv.current, plane) })
+  const pick = (e: React.PointerEvent<HTMLCanvasElement>) => { const r = e.currentTarget.getBoundingClientRect(); pickMini(plane, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); emit() }
+  const a = planeAspect(plane), c = Store.cut[S.view], n = plane === "ax" ? S.k[S.view] : plane === "co" ? c.j : c.i
+  return <div className="w-[clamp(9rem,11vw,15rem)] overflow-hidden rounded-lg bg-black/80 ring-1 ring-white/25 backdrop-blur-sm">
+    <button className="flex w-full items-center justify-between px-2 py-1 text-xs text-neutral-200 transition-colors hover:bg-white/15" title="이 단면을 크게 보기"
+      onClick={() => set({ plane, zoom: 1, pan: [0, 0] })}><span className="font-semibold">{PLANES.find(([k]) => k === plane)![1]}</span><span className="tabular-nums text-neutral-400">{n + 1}</span></button>
+    {/* 정사각 칸 안에 비율을 지켜 놓는다 */}
+    <div className="flex aspect-square items-center justify-center">
+      <canvas ref={cv} className="cursor-crosshair touch-none" style={{ aspectRatio: String(a), ...(a >= 1 ? { width: "100%" } : { height: "100%" }) }}
+        onPointerDown={(e) => { down.current = true; e.currentTarget.setPointerCapture(e.pointerId); pick(e) }}
+        onPointerMove={(e) => { if (down.current) pick(e) }} onPointerUp={() => { down.current = false }} onPointerCancel={() => { down.current = false }} />
+    </div>
+  </div>
+}
+
 export function ViewerPanel() {
   const S = useStore()
   const box = useRef<HTMLDivElement>(null), cv = useRef<HTMLCanvasElement>(null)
   const drag = useRef<null | { x: number; y: number; which: "winA" | "winB"; start: [number, number] }>(null)
   const panDrag = useRef<null | { x: number; y: number; start: [number, number] }>(null)
-  const [read, setRead] = useState<any>(null)
+  const [read, setRead] = useState<any>(null), [mini, setMini] = useState(true)
+  const [show3d, setShow3d] = useState(() => new URLSearchParams(location.search).get("v3d") === "1")   // 주소의 ?v3d=1 : 3D 창을 연 채로 시작 (캡처용)
   const v = S.vol[S.view]
   const fused = S.view === "bt" && !!v?.arr.ebrt_image
   const winA = S.winA || defaultWindow(S.view)
@@ -153,6 +175,7 @@ export function ViewerPanel() {
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
       <Segmented items={[["bt", "BT 누적 EQD2"], ["ebrt", "EBRT"]] as const} value={S.view} onChange={(k) => set({ view: k, range: null, winA: null })} />
       <Segmented items={PLANES} value={S.plane} onChange={(k) => set({ plane: k, zoom: 1, pan: [0, 0] })} />
+      <Button size="sm" variant="outline" disabled={!v?.meta.structures.length} onClick={() => setShow3d(true)} title="구조물을 3D로 봅니다"><Box />3D</Button>
       <Field label="선량">
         <NativeSelect value={S.layer[S.view]} onChange={(e) => { Store.layer[Store.view] = e.target.value; Store.isoOff.clear(); set({ range: null }) }}>
           {layersFor(S.view).map(([k, t]) => <option key={k} value={k}>{t}</option>)}
@@ -209,6 +232,11 @@ export function ViewerPanel() {
             <button className={zoomBtn} onClick={() => zoomBy(1.25)} aria-label="확대"><ZoomIn className="size-4" /></button>
             <button className={zoomBtn} onClick={() => set({ zoom: 1, pan: [0, 0] })} aria-label="창에 맞춤" title="창에 맞춤"><Maximize className="size-4" /></button>
           </div>
+          {/* 보조 단면: 나머지 두 단면 */}
+          <div className="absolute bottom-11 left-3 flex items-end gap-2">
+            {mini && PLANES.filter(([k]) => k !== S.plane).map(([k]) => <MiniPlane key={k} plane={k} />)}
+            <button className="rounded-lg bg-black/65 px-2 py-1 text-xs text-neutral-200 backdrop-blur-sm transition-colors hover:bg-white/15" onClick={() => setMini(!mini)}>{mini ? "보조 단면 숨기기" : "보조 단면 보기"}</button>
+          </div>
           <DoseBar vmin={vmin} vmax={vmax} base={sp.range} levels={sp.levels} unit={sp.unit} diff={S.view === "bt" && S.layer.bt === "diff"}
             isoOn={S.iso} isoOff={S.isoOff} dim={!S.wash} onChange={(r) => set({ range: r })} onReset={() => set({ range: null })} />
           <div className="pointer-events-none absolute right-3 bottom-3 rounded-lg bg-black/55 px-2 py-1 text-xs text-neutral-300">끌기: 밝기 창{fused ? " (Shift: EBRT CT)" : ""} / 휠: 슬라이스 / Ctrl+휠: 확대·축소 / Alt+끌기: 이동</div>
@@ -248,5 +276,6 @@ export function ViewerPanel() {
         onChange={(e) => { setSlice(+e.target.value); emit() }} />
     </div>
     {note && <div className="text-xs leading-relaxed text-muted-foreground">{note}</div>}
+    {show3d && v && <Volume3D onClose={() => setShow3d(false)} />}
   </section>
 }

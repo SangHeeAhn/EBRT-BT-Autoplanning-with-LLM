@@ -65,12 +65,12 @@ export function setSlice(n: number) {
 export function sliceSpacing() { const sp = S.vol[S.view]?.meta.spacing || [1, 1, 1]; return S.plane === "ax" ? sp[2] : S.plane === "co" ? sp[1] : sp[0] }
 
 /** 현재 단면의 화소 -> 3D 배열 인덱스. f = 단면(x, y) 안에서 영상이 촘촘한 배율. 머리 쪽이 위. */
-function sliceGeo(f = 1) {
+function sliceGeo(f = 1, plane: Plane = S.plane) {
   const v = S.vol[S.view], [nz, ny, nx] = v.meta.shape, sp = v.meta.spacing, fx = nx * f, fy = ny * f, h = f >> 1
   const k = S.k[S.view], c = S.cut[S.view], j = Math.min(c.j, ny - 1), i = Math.min(c.i, nx - 1)
   let nu: number, nv: number, su: number, sv: number, at: (u: number, w: number) => number
-  if (S.plane === "ax") { nu = fx; nv = fy; su = sp[0] / f; sv = sp[1] / f; at = (u, w) => (k * fy + w) * fx + u }
-  else if (S.plane === "co") { nu = fx; nv = nz; su = sp[0] / f; sv = sp[2]; at = (u, w) => ((nz - 1 - w) * fy + j * f + h) * fx + u }
+  if (plane === "ax") { nu = fx; nv = fy; su = sp[0] / f; sv = sp[1] / f; at = (u, w) => (k * fy + w) * fx + u }
+  else if (plane === "co") { nu = fx; nv = nz; su = sp[0] / f; sv = sp[2]; at = (u, w) => ((nz - 1 - w) * fy + j * f + h) * fx + u }
   else { nu = fy; nv = nz; su = sp[1] / f; sv = sp[2]; at = (u, w) => ((nz - 1 - w) * fy + u) * fx + i * f + h }
   const ix = new Int32Array(nu * nv)
   for (let w = 0, n = 0; w < nv; w++) for (let u = 0; u < nu; u++, n++) ix[n] = at(u, w)
@@ -229,4 +229,65 @@ export function probe(cv: HTMLCanvasElement, e: { clientX: number; clientY: numb
     image: (v.arr.image ? `${v.meta.image.modality === "CT" ? "HU" : "신호"} ${v.arr.image[fine(v.meta.image?.factor || 1)]}` : "") + (S.view === "bt" && v.arr.ebrt_image ? `, EBRT CT HU ${((S.fusedDeform && v.arr.ebrt_image_def) || v.arr.ebrt_image)[fine(v.meta.ebrt_image?.factor || 1)]}` : ""),
     structures: v.meta.structures.filter((s: any) => (bits >> s.bit) & 1).map((s: any) => s.name) as string[],
   }
+}
+// ---------------------------------------------------------------- 보조 단면 (작은 창)
+const off3 = document.createElement("canvas"), off4 = document.createElement("canvas")
+/** 단면의 가로 / 세로 실제 길이 비 */
+export function planeAspect(plane: Plane) {
+  const v = S.vol[S.view]; if (!v) return 1
+  const [nz, ny, nx] = v.meta.shape, sp = v.meta.spacing
+  return plane === "ax" ? (nx * sp[0]) / (ny * sp[1]) : plane === "co" ? (nx * sp[0]) / (nz * sp[2]) : (ny * sp[1]) / (nz * sp[2])
+}
+/** 단면 안에서 세로선·가로선이 가리키는 위치 (0~1)와 그 선이 뜻하는 단면 */
+function crossOf(plane: Plane): { u: number; v: number; pu: Plane; pv: Plane } {
+  const m = S.vol[S.view].meta, [nz, ny, nx] = m.shape, k = S.k[S.view], c = S.cut[S.view]
+  const fi = (Math.min(c.i, nx - 1) + 0.5) / nx, fj = (Math.min(c.j, ny - 1) + 0.5) / ny, fk = 1 - (k + 0.5) / nz
+  return plane === "ax" ? { u: fi, v: fj, pu: "sa", pv: "co" } : plane === "co" ? { u: fi, v: fk, pu: "sa", pv: "ax" } : { u: fj, v: fk, pu: "co", pv: "ax" }
+}
+/** 보조 단면을 그린다: 영상 + 선량 색 + 구조물 윤곽, 그리고 다른 두 단면의 위치를 나타내는 선.
+ *  크게 보는 단면의 위치는 굵은 노란 선, 나머지 단면은 가는 선. */
+export function drawMini(cv: HTMLCanvasElement, plane: Plane) {
+  const v = S.vol[S.view]
+  if (!v) { cv.width = cv.height = 0; return }
+  const G = sliceGeo(1, plane), { nu, nv } = G, n = nu * nv
+  const W = Math.max(1, Math.round((cv.clientWidth || 200) * (window.devicePixelRatio || 1))), H = Math.max(1, Math.round(W * (nv * G.sv) / (nu * G.su)))
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H }
+  const ctx = cv.getContext("2d")!; ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high"
+  const fa = v.meta.image?.factor || 1, A = fa === 1 ? G : sliceGeo(fa, plane), img = v.arr.image
+  off3.width = A.nu; off3.height = A.nv
+  const g = off3.getContext("2d")!, im = g.createImageData(A.nu, A.nv), px = im.data
+  const [wc, ww] = S.winA || defaultWindow(S.view), lo = wc - ww / 2
+  for (let i = 0, m = A.nu * A.nv; i < m; i++) {
+    const a = img ? Math.max(0, Math.min(255, ((img[A.ix[i]] - lo) / ww) * 255)) : 20
+    px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = a; px[4 * i + 3] = 255
+  }
+  g.putImageData(im, 0, 0); ctx.globalAlpha = 1; ctx.drawImage(off3, 0, 0, W, H)
+  if (S.wash && !(S.view === "bt" && S.layer.bt === "diff")) {
+    const f = sliceField(G.ix), [vmin, vmax] = currentRange()
+    off4.width = nu; off4.height = nv
+    const g2 = off4.getContext("2d")!, w = g2.createImageData(nu, nv), q = w.data
+    for (let i = 0; i < n; i++) if (f[i] >= vmin) { const c = jet((f[i] - vmin) / (vmax - vmin)); q[4 * i] = c[0]; q[4 * i + 1] = c[1]; q[4 * i + 2] = c[2]; q[4 * i + 3] = 255 }
+    g2.putImageData(w, 0, 0); ctx.globalAlpha = S.opacity; ctx.drawImage(off4, 0, 0, W, H); ctx.globalAlpha = 1
+  }
+  const mk = v.arr.masks, bin = new Float32Array(n), dpr = window.devicePixelRatio || 1
+  ctx.lineJoin = "round"; ctx.lineWidth = 1.3 * dpr
+  for (const st of v.meta.structures) {
+    if (S.hidden.has(st.name)) continue
+    let any = false; for (let i = 0; i < n; i++) { bin[i] = (mk[G.ix[i]] >> st.bit) & 1; if (bin[i]) any = true }
+    if (!any) continue; ctx.strokeStyle = st.color; contour(ctx, bin, nu, nv, 0.5, W / nu, H / nv)
+  }
+  const c = crossOf(plane)
+  const line = (x0: number, y0: number, x1: number, y1: number, main: boolean) => {
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1)
+    ctx.strokeStyle = main ? "rgba(255,214,10,0.95)" : "rgba(125,211,252,0.6)"; ctx.lineWidth = (main ? 1.8 : 1) * dpr; ctx.stroke()
+  }
+  line(c.u * W, 0, c.u * W, H, c.pu === S.plane); line(0, c.v * H, W, c.v * H, c.pv === S.plane)
+}
+/** 보조 단면에서 누른 점으로 다른 두 단면의 위치를 옮긴다 (fu, fv = 0~1) */
+export function pickMini(plane: Plane, fu: number, fv: number) {
+  const v = S.vol[S.view]; if (!v) return
+  const [nz, ny, nx] = v.meta.shape, cl = (x: number, m: number) => Math.max(0, Math.min(m - 1, Math.floor(x * m)))
+  if (plane === "ax") { S.cut[S.view].i = cl(fu, nx); S.cut[S.view].j = cl(fv, ny) }
+  else if (plane === "co") { S.cut[S.view].i = cl(fu, nx); S.k[S.view] = cl(1 - fv, nz) }
+  else { S.cut[S.view].j = cl(fu, ny); S.k[S.view] = cl(1 - fv, nz) }
 }

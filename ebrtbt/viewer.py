@@ -273,7 +273,7 @@ def build_bt_view(session: Session, spacing_mm: float = 2.0,
                 rigid, rigid_src = display_rigid(session)
                 deformed = to_i2(_fine_volume(grid, f, warped))
                 fused_meta = {"present": True, "modality": "CT", "factor": f}
-                is_rigid = str((session.registration or {}).get("mode", "")) in ("rigid", "identity")
+                is_rigid = str((session.registration or {}).get("mode", "")) in ("rigid", "identity", "manual")
                 if rigid is not None and rigid is not session.mapping and not is_rigid:
                     # 기본 표시는 강체로 옮긴 EBRT CT. 변형 정합으로 옮긴 것은 따로 둔다 (선량은 이쪽을 따른다)
                     arrays["ebrt_image"] = to_i2(_fine_volume(grid, f, lambda idx, p: evol.sample(rigid.map_points(p))))
@@ -281,7 +281,7 @@ def build_bt_view(session: Session, spacing_mm: float = 2.0,
                     fused_meta.update(source=rigid_src, deformable=True)
                 else:
                     arrays["ebrt_image"] = deformed
-                    fused_meta.update(source="강체 정합" if is_rigid else session.mapping.describe(), deformable=False)
+                    fused_meta.update(source=("수동 정합(강체)" if (session.registration or {}).get("mode") == "manual" else "강체 정합") if is_rigid else session.mapping.describe(), deformable=False)
         except Exception as e:                     # 겹쳐 보기는 보조 기능 — 실패해도 진행한다
             notes.append(f"EBRT CT를 겹쳐 보기용으로 옮기지 못했습니다: {e}")
     if voxel_ebrt:
